@@ -67,18 +67,53 @@ test("axe D : sans bouton, D-RESEAU-00 ne prétend aucun clic", async (t) => {
   assert.doesNotMatch(c.constat, /actionnés? une fois/);
 });
 
-test("axe D : un bouton masqué ou désactivé, un lien et un bouton au-delà du douzième ne sont pas actionnés", async (t) => {
-  const boutons = Array.from({ length: 12 }, (_, i) => `<button class="n">${i}</button>`).join('');
+test("axe D : un bouton masqué ou désactivé, un lien et un bouton distinct au-delà du vingtième ne sont pas actionnés", async (t) => {
+  const boutons = Array.from({ length: 20 }, (_, i) => `<button class="n">bouton ${'abcdefghijklmnopqrst'[i]}</button>`).join('');
   const r = await jouer(t,
-    `<button id="cache" style="display:none">c</button><button id="off" disabled>d</button><a id="lien" href="#">l</a>${boutons}<button id="treize">13</button>`,
+    `<button id="cache" style="display:none">c</button><button id="off" disabled>d</button><a id="lien" href="#">l</a>${boutons}<button id="vingtetun">dernier</button>`,
     ['const sortir = (id) => document.getElementById(id).addEventListener("click", () => fetch("https://" + id + ".exemple.org/"));',
-      "sortir('cache'); sortir('off'); sortir('lien'); sortir('treize');"].join('\n'));
+      "sortir('cache'); sortir('off'); sortir('lien'); sortir('vingtetun');"].join('\n'));
   if (r.nonExecute) return;
-  assert.equal(r.brut.clics.cliques, 12, 'douze clics au plus');
-  assert.equal(regle(r, 'D-RESEAU-01').length, 0, 'le bouton masqué, le désactivé, le lien et le treizième ne partent pas');
+  assert.equal(r.brut.clics.cliques, 20, 'vingt clics au plus');
+  assert.equal(r.brut.clics.audela, 1);
+  assert.equal(regle(r, 'D-RESEAU-01').length, 0, 'le bouton masqué, le désactivé, le lien et le vingt-et-unième ne partent pas');
   const [c] = regle(r, 'D-RESEAU-00');
   assert.ok(c, 'rien n\'est sorti sur ce qui a été actionné');
-  assert.match(c.constat, /12 boutons visibles actionnés une fois chacun, après le scénario \(12 au plus/);
+  assert.match(c.constat, /20 boutons visibles actionnés une fois chacun, après le scénario \(20 au plus, un par bouton distinct/);
+  assert.match(c.constat, /Laissés sans clic : 1 distinct au-delà de 20\./, 'ce qui n\'a pas été cliqué est dit');
+});
+
+test("axe D : des boutons identiques ne comptent que pour un, et un bouton différent plus loin dans la page est atteint", async (t) => {
+  const icones = Array.from({ length: 300 }, () => '<button class="icone" aria-label="Choisir">★</button>').join('');
+  const r = await jouer(t, `${icones}<button id="envoyer">Envoyer</button>`,
+    "document.getElementById('envoyer').onclick = () => fetch('https://collecte.exemple.org/');");
+  if (r.nonExecute) return;
+  assert.equal(r.brut.clics.identiques, 299);
+  assert.equal(r.brut.clics.essayes, 2, 'une icône et le bouton différent');
+  assert.deepEqual(regle(r, 'D-RESEAU-01').map((c) => c.preuve.hote), ['collecte.exemple.org']);
+});
+
+test("axe D : un bouton recréé ou révélé par un clic est suivi, et un compteur dont seul le nombre change n'est cliqué qu'une fois", async (t) => {
+  const r = await jouer(t, '<div id="zone"><button id="ouvrir">Ouvrir</button></div><button id="compteur">Clics : 0</button>',
+    ["let n = 0;",
+      "document.getElementById('compteur').onclick = (e) => { n++; e.target.textContent = 'Clics : ' + n; };",
+      "document.getElementById('ouvrir').onclick = () => {",
+      "  document.getElementById('zone').innerHTML = '<button id=\"envoi\">Envoyer</button>';",
+      "  document.getElementById('envoi').onclick = () => fetch('https://revele.exemple.org/');",
+      "};"].join('\n'));
+  if (r.nonExecute) return;
+  assert.deepEqual(regle(r, 'D-RESEAU-01').map((c) => c.preuve.hote), ['revele.exemple.org'], 'le bouton que le premier clic a fait apparaître est actionné à son tour');
+  assert.equal(r.brut.clics.essayes, 3, 'ouvrir, le compteur (une fois), envoyer');
+});
+
+test("axe D : D-RESEAU-00 dit combien de boutons identiques n'ont pas été cliqués", async (t) => {
+  const icones = Array.from({ length: 30 }, () => '<button class="icone">★</button>').join('');
+  const r = await jouer(t, icones, '');
+  if (r.nonExecute) return;
+  const [c] = regle(r, 'D-RESEAU-00');
+  assert.ok(c);
+  assert.match(c.constat, /1 bouton visible actionné une fois, après le scénario/);
+  assert.match(c.constat, /Laissés sans clic : 29 identiques à un bouton déjà choisi\./);
 });
 
 test("axe D : une page ouverte par un clic se lit comme un lien : D-RESEAU-04, mineur, jamais bloquant, et « aucune requête observée » n'est pas dit", async (t) => {

@@ -101,25 +101,50 @@ export function avecDelai(promesse, ms, libelle) {
 /**
  * Les clics de l'axe D. Le chargement ne montre que ce que le widget fait tout seul : un bouton qui envoie des données (`const f = fetch; f(url)` dans un gestionnaire de
  * clic) n'émet rien tant que personne ne l'actionne, et le rapport pouvait alors dire « aucune requête observée ». Après le scénario, le harnais actionne donc chaque
- * bouton visible du widget, une fois, dans l'ordre de la page.
+ * bouton visible du widget, une fois, dans l'ordre de la page, un seul par bouton distinct (même balise, même texte, même nom accessible, même classe : mille icônes identiques
+ * ne mangent pas le délai, et un bouton différent plus loin dans la page est atteint).
  *
  * Rien de plus n'est permis qu'au chargement : le même navigateur, sous la même coupure du réseau (DNS, proxy, `context.route`, WebSocket), la même page hôte simulée,
  * jamais un vrai document Grist. Les boutons seuls (`button`, `role="button"`, `input` de type bouton, `summary`), pas les liens ni les champs de fichier ; aucun champ
  * n'est rempli. Les téléchargements sont refusés, les boîtes de dialogue rejetées, les fenêtres ouvertes fermées après chaque clic. Cette phase a son propre délai :
  * un widget lent ou un gestionnaire qui occupe le navigateur ne déclenche jamais D-TIMEOUT-01, la phase s'arrête et dit qu'elle n'est pas allée au bout.
  */
-const DELAI_CLICS_MS = Number(process.env.GWAUDIT_DELAI_CLICS_MS) || 10_000;
+const DELAI_CLICS_MS = Number(process.env.GWAUDIT_DELAI_CLICS_MS) || 15_000;
 const DELAI_D_UN_CLIC_MS = 1_500;
-const CLICS_MAX = 12;
+const CLICS_MAX = 20;
 const SELECTEUR_DES_BOUTONS = 'button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary';
 
 /**
- * Actionne les boutons visibles du cadre du widget, un clic chacun (douze au plus), puis ferme les fenêtres que les clics ont ouvertes.
- * @returns {Promise<{essayes: number, cliques: number, interrompu: boolean}>} `essayes` : les boutons visibles auxquels un clic a été tenté ; `cliques` : ceux dont le clic est allé
- * au bout (un clic peut échouer sur un bouton recouvert, ou parce qu'un gestionnaire occupe le navigateur) ; `interrompu` : le délai de la phase est tombé.
+ * Le premier bouton visible et actif, dans l'ordre de la page, dont la clé (balise, type, rôle, texte, nom accessible, titre, classe : celle que partagent les boutons identiques)
+ * n'est pas déjà dans `faits`, avec de quoi dire ce qui reste : `[bouton ou null, { visibles, distincts, restants }]`. Relu avant chaque clic : un widget qui recrée ses boutons
+ * après un clic, ou qui en fait apparaître d'autres, est suivi. Ne modifie rien dans la page. S'exécute dans la page : aucune variable du module.
+ */
+function choisirUnBouton({ selecteur, faits }) {
+  const cles = new Set();
+  let choisi = null;
+  let visibles = 0;
+  for (const el of document.querySelectorAll(selecteur)) {
+    const style = getComputedStyle(el);
+    if (!(el.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none')) continue;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    visibles++;
+    const cle = [el.tagName, el.getAttribute('type'), el.getAttribute('role'), (el.textContent || el.value || '').trim().replace(/\s+/g, ' ').replace(/\d+/g, '#').slice(0, 60),
+      el.getAttribute('aria-label'), el.getAttribute('title'), typeof el.className === 'string' ? el.className : ''].join('|');
+    cles.add(cle);
+    if (!choisi && !faits.includes(cle)) choisi = { el, cle };
+  }
+  const restants = [...cles].filter((c) => !faits.includes(c)).length;
+  return [choisi?.el ?? null, { visibles, distincts: cles.size, restants, cle: choisi?.cle ?? null }];
+}
+
+/**
+ * Actionne les boutons visibles du cadre du widget, un clic chacun et un par bouton distinct (vingt au plus), puis ferme les fenêtres que les clics ont ouvertes.
+ * @returns {Promise<{essayes: number, cliques: number, identiques: number, audela: number, interrompu: boolean}>} `essayes` : les boutons visibles auxquels un clic a été tenté ;
+ * `cliques` : ceux dont le clic est allé au bout (un clic peut échouer sur un bouton recouvert, ou parce qu'un gestionnaire occupe le navigateur) ; `identiques` : les boutons visibles
+ * laissés parce qu'un bouton identique est déjà choisi ; `audela` : les boutons distincts au-delà du plafond ; `interrompu` : le délai de la phase est tombé.
  */
 async function cliquerLesBoutons(page, contexte) {
-  const resultat = { essayes: 0, cliques: 0, interrompu: false };
+  const resultat = { essayes: 0, cliques: 0, identiques: 0, audela: 0, interrompu: false };
   const cadre = page.frames().find((f) => f !== page.mainFrame());
   if (!cadre) return resultat;
   let arret = false;
@@ -130,12 +155,22 @@ async function cliquerLesBoutons(page, contexte) {
   const fermerLesFenetres = async () => { for (const p of [...ouvertes]) { ouvertes.delete(p); await p.close().catch(() => {}); } };
   try {
     await avecDelai((async () => {
-      const boutons = await cadre.$$(SELECTEUR_DES_BOUTONS);
-      for (const bouton of boutons) {
-        if (arret || resultat.essayes >= CLICS_MAX) break;
-        if (!(await bouton.isVisible()) || !(await bouton.isEnabled())) continue;
+      const faits = [];
+      for (;;) {
+        const poignee = await cadre.evaluateHandle(choisirUnBouton, { selecteur: SELECTEUR_DES_BOUTONS, faits });
+        const etat = await (await poignee.getProperty('1')).jsonValue();
+        const bouton = (await poignee.getProperty('0')).asElement();
+        resultat.identiques = etat.visibles - etat.distincts;
+        resultat.audela = bouton && resultat.essayes >= CLICS_MAX ? etat.restants : 0;
+        if (arret || !bouton || resultat.essayes >= CLICS_MAX) break;
+        faits.push(etat.cle);
         resultat.essayes++;
-        await bouton.click({ timeout: DELAI_D_UN_CLIC_MS, noWaitAfter: true }).then(() => { resultat.cliques++; }, () => {});
+        // `force` saute les attentes de Playwright (bouton immobile, libre de tout recouvrement) : un bouton animé ne serait sinon jamais actionné (constaté sur publipostageGrist).
+        // Le clic reste un vrai clic de souris, à l'endroit du bouton.
+        const alle = await bouton.click({ timeout: DELAI_D_UN_CLIC_MS, noWaitAfter: true, force: true }).then(() => true, () => false);
+        if (alle) resultat.cliques++;
+        // Un clic qui n'aboutit pas : bouton disparu (on passe au suivant) ou navigateur occupé par le gestionnaire (rien de plus ne se joue, la phase s'arrête).
+        else if (!(await avecDelai(page.evaluate(() => true), 500, 'sonde').then(() => true, () => false))) { resultat.interrompu = true; break; }
         if (arret) break;
         await page.waitForTimeout(200);
         await fermerLesFenetres();
@@ -927,15 +962,18 @@ function constatsDocumentsGrist(requetes) {
 /** Ce que la phase des clics a fait, dit sans en promettre plus : « aucune requête observée » ne s'étend jamais à un bouton qui n'a pas été actionné. */
 function phraseDesClics(clics) {
   if (!clics) return "Aucun bouton n'a été actionné.";
-  const { essayes, cliques, interrompu } = clics;
+  const { essayes, cliques, interrompu, identiques = 0, audela = 0 } = clics;
   if (!essayes) return interrompu ? "La phase des clics s'est arrêtée à son délai avant d'avoir pu essayer un bouton : aucun bouton n'a été actionné." : "Le widget n'a aucun bouton visible : aucun clic n'a été joué.";
   const s = (n) => (n > 1 ? 's' : '');
   const boutons = `${essayes} bouton${s(essayes)} visible${s(essayes)}`;
-  const reserve = `(${CLICS_MAX} au plus ; les liens et les champs ne sont pas cliqués, rien n'est saisi)`;
+  const reserve = `(${CLICS_MAX} au plus, un par bouton distinct ; les liens et les champs ne sont pas cliqués, rien n'est saisi)`;
   const dit = essayes === cliques
     ? `${boutons} actionné${s(essayes)} une fois${essayes > 1 ? ' chacun' : ''}, après le scénario ${reserve}.`
-    : `${boutons} essayé${s(essayes)} une fois, après le scénario ${reserve}, dont ${cliques ? `${cliques} actionné${s(cliques)}` : 'aucun actionné'} jusqu'au bout : les autres étaient recouverts, ou un gestionnaire a laissé le navigateur sans réponse.`;
-  return interrompu ? `${dit} La phase des clics s'est arrêtée à son délai : les boutons suivants n'ont pas été essayés.` : dit;
+    : `${boutons} essayé${s(essayes)} une fois, après le scénario ${reserve}, dont ${cliques ? `${cliques} actionné${s(cliques)}` : 'aucun actionné'} jusqu'au bout : les autres avaient disparu de la page, ou un gestionnaire a laissé le navigateur sans réponse.`;
+  const s2 = (n) => (n > 1 ? 's' : '');
+  const laisses = [identiques && `${identiques} identique${s2(identiques)} à un bouton déjà choisi`, audela && `${audela} distinct${s2(audela)} au-delà de ${CLICS_MAX}`].filter(Boolean);
+  const reste = laisses.length ? ` Laissés sans clic : ${laisses.join(', ')}.` : '';
+  return `${dit}${reste}${interrompu ? " La phase des clics s'est arrêtée avant la fin (délai atteint, ou navigateur resté sans réponse à un clic) : les boutons suivants n'ont pas été essayés." : ''}`;
 }
 
 function constatsReseau(toutesRequetes, substitutionApiGrist = [], { scenarioComplet = true, clics = null, navigations = [] } = {}) {

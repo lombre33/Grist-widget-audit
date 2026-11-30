@@ -38,7 +38,7 @@ test("axe D : un gestionnaire qui occupe le navigateur arrête la phase des clic
   const [c] = regle(r, 'D-RESEAU-00');
   assert.ok(c);
   assert.doesNotMatch(c.constat, /2 boutons/);
-  assert.match(c.constat, /essayé une fois.*arrêtée à son délai.*boutons suivants n'ont pas été essayés/);
+  assert.match(c.constat, /essayé une fois.*arrêtée avant la fin.*boutons suivants n'ont pas été essayés/);
   const [batterie] = regle(r, 'D-XSS-03');
   assert.match(batterie.titre, /jouée : aucune exécutée/, 'la batterie, jouée ensuite sur une page à part, n\'est pas gênée par la phase des clics');
   assert.ok(!r.constats.some((x) => x.bloquant));
