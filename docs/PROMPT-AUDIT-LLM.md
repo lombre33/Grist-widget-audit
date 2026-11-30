@@ -390,7 +390,7 @@ donne version et licence, c'est une bibliothèque tierce suivie par l'axe E
 | A-FONC-01 | Fonction de > 80 lignes (de sa première à sa dernière ligne ; une fonction appelée là où elle est écrite, `(function () { … })()`, ne compte que ses lignes propres) | mineur (> 200 lignes : majeur) |
 | A-FONC-02 | Complexité cyclomatique (McCabe) > 15, sur le corps propre de la fonction | mineur (> 30 : majeur) |
 | A-FONC-03 | Imbrication de blocs > 5 niveaux, sur le corps propre de la fonction (un `else if` prolonge la chaîne du `if` au même niveau) | mineur |
-| A-ERR-01 | Bloc `catch` vide, sans commentaire expliquant le choix | majeur |
+| A-ERR-01 | Bloc `catch` vide, sans commentaire expliquant le choix → **majeur** ; `appel().catch(() => {})` (rappel vide sur une promesse que personne d'autre ne tient), sans commentaire dans le rappel, sur la ligne ou juste au-dessus → **mineur**. Une promesse gardée dans un nom (`tail = run.catch(() => {})`) est une branche à côté : rien n'est dit | majeur ou mineur |
 | A-DEV-01 | Plus de 10 appels `console.log/debug/info/table/dir` dans le code exécuté | mineur |
 | A-DEV-02 | Instruction `debugger` présente | majeur |
 | A-DEV-03 | Plus de 5 marqueurs `TODO`/`FIXME`/`XXX`/`HACK`/`À FAIRE`/`BUG` (le mot entier : `//TODO`, `TODO(nom)`) dans les commentaires du code JavaScript, y compris les scripts d'une page ; ni un JSON, ni un README, ni une chaîne affichée, ni un commentaire HTML ou CSS | mineur |

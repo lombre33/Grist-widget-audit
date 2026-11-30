@@ -8,7 +8,7 @@
  * couverture de tests.
  */
 import { constat } from '../moteur/modele.js';
-import { pourChaqueUniteJs, nomPointe, aCommentaireDansPortee, ligneFinDans, erreurDeParcours } from '../moteur/analyse-js.js';
+import { pourChaqueUniteJs, nomPointe, aCommentaireDansPortee, commeNoeud, ligneFinDans, erreurDeParcours } from '../moteur/analyse-js.js';
 import { numeroLigne } from '../moteur/lignes.js';
 import { mesurerFonction, mesurerProgramme, nomDeFonction, nomDuNiveauSuperieur, estAutoAppelee } from '../moteur/fonctions.js';
 import { mesurerLignes, NOTE_LIGNES_APPROCHEES } from '../moteur/lignes-de-code.js';
@@ -148,12 +148,42 @@ export function analyserFonctions(ctx) {
   return constats;
 }
 
-/** Gestion d'erreur silencieuse : `catch` vide ou qui avale l'erreur. */
+/**
+ * Vrai pour `appel().catch(() => {})` ou `appel().catch(function () {})` : un seul rappel, au corps vide, sur une promesse que personne d'autre ne tient (le résultat
+ * d'un appel ou d'un `new`). Une promesse gardée dans un nom (`tail = run.catch(() => {})`, `metaRead.catch(() => {})`) est une branche à côté : son échec reste
+ * lisible par qui tient la promesse, et le rappel vide ne sert qu'à éviter un rejet non géré. Là, rien n'est avalé qu'on puisse dire sans suivre le flot.
+ */
+function rappelQuiAvale(n) {
+  const c = n.callee;
+  if (c?.type !== 'MemberExpression' || c.computed || c.property?.name !== 'catch' || n.arguments.length !== 1) return false;
+  if (c.object.type !== 'CallExpression' && c.object.type !== 'NewExpression') return false;
+  const [rappel] = n.arguments;
+  return (rappel.type === 'ArrowFunctionExpression' || rappel.type === 'FunctionExpression') && rappel.body.type === 'BlockStatement' && rappel.body.body.length === 0;
+}
+
+/** Gestion d'erreur silencieuse : `catch` vide ou qui avale l'erreur, et `.catch()` dont le rappel est vide. */
 export function analyserGestionErreurs(ctx) {
   const constats = [];
   pourChaqueUniteJs(ctx, { surfaceSeulement: true, ignorerVendorise: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.simple(ast, {
+      // `promesse.catch(() => {})` avale l'erreur comme un `catch {}` vide. Un commentaire dans le rappel, sur la ligne de l'appel (même après lui) ou juste au-dessus le documente.
+      CallExpression(n) {
+        if (!rappelQuiAvale(n)) return;
+        const debut = ligneDe(n);
+        const fin = ligneFinDans(unite, n);
+        const documente = (ast.commentaires ?? []).some((c) => ligneFinDans(unite, commeNoeud(c)) >= debut - 1 && ligneDe(commeNoeud(c)) <= fin);
+        if (documente) return;
+        constats.push(constat({
+          regle: 'A-ERR-01', axe: 'A', severite: 'mineur', confiance: 'certain',
+          titre: 'Promesse dont l\'erreur est avalée : `.catch()` sans instruction',
+          fichier: unite.chemin, ligne: debut,
+          constat: 'Le rappel passé à `.catch()` ne contient aucune instruction : l\'échec de la promesse disparaît sans trace.',
+          impact: "Comme un bloc `catch` vide : le widget « ne fait rien » sans explication pour l'agent, et l'incident est irreproductible pour le mainteneur. C'est souvent un nettoyage volontaire, d'où un mineur : un commentaire au même endroit le dit.",
+          remediation: "Journaliser l'erreur, ou écrire en commentaire pourquoi elle est sans conséquence.",
+          referentiels: ['CWE-390'],
+        }));
+      },
       CatchClause(n) {
         const corps = n.body.body;
         // Un corps vide MAIS commenté est un repli documenté (ex. stockage

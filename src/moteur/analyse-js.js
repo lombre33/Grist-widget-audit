@@ -214,7 +214,7 @@ function tenter(source, sourceType) {
     const commentaires = [];
     const ast = LecteurAcorn.parse(source, {
       ecmaVersion: 'latest', sourceType, locations: true, allowHashBang: true,
-      onComment: (_bloc, _texte, debut, fin) => commentaires.push({ debut, fin }),
+      onComment: (_bloc, _texte, debut, fin, locDebut, locFin) => commentaires.push({ debut, fin, ligneDebut: locDebut?.line, ligneFin: locFin?.line }),
     });
     ast.commentaires = commentaires;
     return { ast, erreur: null };
@@ -226,7 +226,7 @@ function tenter(source, sourceType) {
 /**
  * Lit une unité : son arbre, ou la raison pour laquelle acorn n'en donne pas (TS, JSX, syntaxe invalide, code plus profond
  * que la pile, erreur de l'outil). Module puis script : quand aucun des deux ne lit, l'erreur dite est celle qui dit le plus (`erreurLaPlusLoin`).
- * Les commentaires sont collectés à part (`ast.commentaires`, `{debut, fin}` en décalage de caractères) : acorn ne les
+ * Les commentaires sont collectés à part (`ast.commentaires`, `{debut, fin}` en décalage de caractères, et `ligneDebut`, `ligneFin` dans l'unité) : acorn ne les
  * rattache à aucun nœud par défaut, or au moins une règle (A-ERR-01) a besoin de savoir si une portée de code est commentée
  * sans se soucier de la syntaxe qu'elle contient.
  * @returns {{ast: ?object, erreur: ?{cause: 'syntaxe'|'profondeur'|'analyse', message: string, ligne: ?number, colonne: ?number, position: ?number}}}
@@ -245,6 +245,9 @@ export function lire(source) {
 export function parser(source) {
   return lire(source).ast;
 }
+
+/** Un commentaire comme un nœud, pour `ligneDans` et `ligneFinDans` : ses décalages (unité en ligne dans une page) ou ses lignes (fichier seul). */
+export const commeNoeud = (c) => ({ start: c.debut, end: c.fin, loc: { start: { line: c.ligneDebut }, end: { line: c.ligneFin } } });
 
 /** Vrai si au moins un commentaire est entièrement contenu dans la portée du nœud donné. */
 export function aCommentaireDansPortee(ast, noeud) {
