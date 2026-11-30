@@ -29,6 +29,7 @@ import { analyserRelecteur } from './c-relecteur.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { analyserAccesGrist } from './c-grist.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
+import { nomSousAlias } from '../moteur/alias-globales.js';
 
 export { analyserAccesGrist };
 
@@ -116,54 +117,15 @@ function constatProxyCors({ unite, ligne, canal, h, cible }) {
   });
 }
 
-const CIBLES_RESEAU = new Set(['fetch', 'WebSocket', 'EventSource', 'navigator.sendBeacon']);
 const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
-
-/** Le nom d'une API globale que désigne une expression : `fetch`, `window.fetch`, `window.fetch.bind(window)`, `window` ; null sinon. */
-function globaleDesignee(n) {
-  if (n?.type === 'CallExpression' && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'bind') return globaleDesignee(n.callee.object);
-  const nom = nomPointe(n);
-  return nom ? nom.replace(GLOBALES_DE_TETE, '') : null;
-}
-
-/**
- * Les noms que le widget donne aux API réseau (`const f = fetch`, `const send = window.fetch.bind(window)`, `const { fetch: f, sendBeacon } = window / navigator`),
- * tous fichiers confondus et sans portée (le suivi par nom peut faire voir un appel de plus, jamais en cacher un) : `alias` va du nom local au nom de l'API.
- */
-function aliasReseau(ctx) {
-  const alias = new Map();
-  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
-    const lier = (motif, valeur) => {
-      const api = globaleDesignee(valeur);
-      if (motif.type === 'Identifier') {
-        if (CIBLES_RESEAU.has(api)) alias.set(motif.name, api);
-      } else if (motif.type === 'ObjectPattern' && (api === 'window' || api === 'self' || api === 'globalThis' || api === 'navigator')) {
-        for (const p of motif.properties) {
-          const local = p.value?.type === 'AssignmentPattern' ? p.value.left : p.value;
-          const nom = p.type === 'Property' && !p.computed && local?.type === 'Identifier' ? `${api === 'navigator' ? 'navigator.' : ''}${p.key.name}` : null;
-          if (CIBLES_RESEAU.has(nom)) alias.set(local.name, nom);
-        }
-      }
-    };
-    walk.simple(ast, {
-      VariableDeclarator(n) { if (n.init) lier(n.id, n.init); },
-      AssignmentExpression(n) { if (n.operator === '=') lier(n.left, n.right); },
-    });
-  });
-  return alias;
-}
 
 /** Appels réseau sortants dans le code JavaScript exécuté. */
 export function analyserSortiesReseau(ctx) {
   const constats = [];
   const vus = new Set();
-  const alias = aliasReseau(ctx);
-  /** Le nom pointé d'un appelé, l'alias d'une API réseau remis sous son nom : `f(url)` après `const f = fetch` se lit `fetch`. */
-  const nomDeAppele = (callee) => {
-    const nom = nomPointe(callee) || '';
-    const [tete, ...suite] = nom.split('.');
-    return alias.has(tete) ? [alias.get(tete), ...suite].join('.') : nom;
-  };
+  /** Le nom pointé d'un appelé, l'alias d'une API remis sous son nom : `f(url)` après `const f = fetch` se lit `fetch`. */
+  const sousAlias = nomSousAlias(ctx);
+  const nomDeAppele = (callee) => sousAlias(callee) || '';
 
   /** `protection` : pour un module chargé par son adresse, ce que `importsDistants` dit de l'empreinte qui le protège (fonction, calculée seulement si le constat est émis). */
   const signaler = ({ unite, ligne, canal, cible, dynamique, protection = null }) => {
@@ -1538,8 +1500,7 @@ function traiterMinuteur(ctx, { unite, ligneDe, n, nom, arg, ast, walkAcorn, anc
 }
 
 /** `new Worker(...)`/`new SharedWorker(...)` construit depuis du code en chaîne (voir `classifierSourceWorker`). */
-function traiterWorker(ctx, { unite, ligneDe, n, profondeur }) {
-  const nomWorker = nomFinal(n.callee);
+function traiterWorker(ctx, { unite, ligneDe, n, nomWorker, profondeur }) {
   const categorie = classifierSourceWorker(n.arguments[0]);
 
   if (categorie === 'code-en-chaine') {
@@ -1595,6 +1556,7 @@ export function preparerCodeExecuteEnChaine(ctx) {
       pourChaqueUniteJs({ fichiers: [f] }, { releverDans: ctx }, ({ ast, ligneDe, walk: walkAcorn, unite }) => {
         if (!ast) return;
         const avant = ctx.fichiers.length;
+        const sousAlias = nomSousAlias(ctx);
         // Le premier niveau d'un module n'est pas partagé avec les autres
         // scripts de la page (voir `estPorteeLocale`) : seul le langage en
         // décide, par la syntaxe du fichier ou l'élément qui le contient.
@@ -1605,7 +1567,7 @@ export function preparerCodeExecuteEnChaine(ctx) {
         // soit sa nature (voir `trouverLiaisonVisible`).
         walkAcorn.ancestor(ast, {
           CallExpression(n, _state, ancetres) {
-            const nom = nomPointe(n.callee) || '';
+            const nom = sousAlias(n.callee) || '';
             if (/(^|\.)eval$/.test(nom)) {
               constats.push(...traiterAppelExecution(ctx, {
                 unite, ligneDe, n, argument: n.arguments[0], ast, walkAcorn, ancetres, estModule, profondeur,
@@ -1636,7 +1598,8 @@ export function preparerCodeExecuteEnChaine(ctx) {
             }
           },
           NewExpression(n, _state, ancetres) {
-            if (nomFinal(n.callee) === 'Function') {
+            const nomConstruit = (sousAlias(n.callee) || '').split('.').pop();
+            if (nomConstruit === 'Function') {
               constats.push(...traiterAppelExecution(ctx, {
                 unite, ligneDe, n, argument: n.arguments.at(-1), ast, walkAcorn, ancetres, estModule, profondeur, envelopper: true,
                 titreConstruction: 'Construction de code à la volée via new Function()',
@@ -1644,8 +1607,8 @@ export function preparerCodeExecuteEnChaine(ctx) {
                 remediationSupprimer: 'Supprimer cet usage.',
               }));
             }
-            if (/^(Worker|SharedWorker)$/.test(nomFinal(n.callee))) {
-              constats.push(...traiterWorker(ctx, { unite, ligneDe, n, profondeur }));
+            if (/^(Worker|SharedWorker)$/.test(nomConstruit)) {
+              constats.push(...traiterWorker(ctx, { unite, ligneDe, n, nomWorker: nomConstruit, profondeur }));
             }
           },
         });
@@ -1670,13 +1633,14 @@ export function analyserInjections(ctx) {
   // noyer les vraies injections sous des dizaines de constats sans enjeu.
   const htmlConstant = [];
 
+  const sousAlias = nomSousAlias(ctx);
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite, fichier }) => {
     if (!ast) return;
 
     walk.simple(ast, {
       AssignmentExpression(n) {
         if (n.left.type !== 'MemberExpression') return;
-        const nom = nomPointe(n.left) || '';
+        const nom = sousAlias(n.left) || '';
 
         if (/^(href|src|action|formaction)$/i.test(nom.split('.').pop()) && debuteParSchema(n.right, 'javascript')) {
           constats.push(constat({
@@ -1708,7 +1672,7 @@ export function analyserInjections(ctx) {
         }));
       },
       CallExpression(n) {
-        const nom = nomPointe(n.callee) || '';
+        const nom = sousAlias(n.callee) || '';
 
         if (/insertAdjacentHTML$/.test(nom) && estDynamique(n.arguments[1])) {
           constats.push(constat({
@@ -2073,22 +2037,23 @@ function readmeMentionneMecanisme(ctx, mecanismes) {
 export function analyserStockage(ctx) {
   const constats = [];
   const emplacements = [];
+  const sousAlias = nomSousAlias(ctx);
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.simple(ast, {
       CallExpression(n) {
-        const nom = nomPointe(n.callee) || '';
+        const nom = sousAlias(n.callee) || '';
         if (/(localStorage|sessionStorage)\.setItem$/.test(nom)) {
           emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: nom.split('.').slice(-2)[0], cle: chaineLitterale(n.arguments[0]) });
         }
         if (/indexedDB\.open$/.test(nom)) emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: 'IndexedDB', cle: chaineLitterale(n.arguments[0]) });
       },
       AssignmentExpression(n) {
-        const nom = nomPointe(n.left) || '';
+        const nom = sousAlias(n.left) || '';
         if (/document\.cookie$/.test(nom)) emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: 'cookie', cle: null });
         // `localStorage.cle = valeur`, `localStorage['cle'] = valeur` : la même écriture que `setItem`.
-        const stockage = n.left.type === 'MemberExpression' ? (nomPointe(n.left.object) || '').match(/(?:^|\.)(localStorage|sessionStorage)$/) : null;
+        const stockage = n.left.type === 'MemberExpression' ? (sousAlias(n.left.object) || '').match(/(?:^|\.)(localStorage|sessionStorage)$/) : null;
         if (stockage) emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: stockage[1], cle: n.left.computed ? chaineLitterale(n.left.property) : n.left.property.name });
       },
     });
@@ -2125,11 +2090,12 @@ export function analyserStockage(ctx) {
 /** Aléa non cryptographique utilisé pour ce qui ressemble à un identifiant de sécurité. */
 export function analyserAlea(ctx) {
   const constats = [];
+  const sousAlias = nomSousAlias(ctx);
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite, }) => {
     if (!ast) return;
     walk.ancestor(ast, {
       CallExpression(n, _state, ancetres) {
-        if ((nomPointe(n.callee) || '') !== 'Math.random') return;
+        if ((sousAlias(n.callee) || '') !== 'Math.random') return;
         // On ne signale que si le résultat alimente quelque chose de sensible :
         // un Math.random() pour une couleur ou une animation n'est pas un défaut.
         const contexte = ancetres.slice(-6).map((a) => extraireSource(unite.source, a)).join(' ');
@@ -2157,26 +2123,37 @@ export function analyserAlea(ctx) {
 export function analyserEmpreinteAutomatisation(ctx) {
   const constats = [];
   const vus = new Set();
+  const sousAlias = nomSousAlias(ctx);
+  const estNavigator = (n) => /(^|\.)navigator$/.test(sousAlias(n) || '');
+  /** `const { webdriver } = navigator` : la même lecture, écrite par déstructuration. */
+  const litWebdriver = (motif) => motif.type === 'ObjectPattern' && motif.properties.some((p) => p.type === 'Property' && !p.computed && (p.key.name ?? p.key.value) === 'webdriver');
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
+    const signaler = (n) => {
+      const cle = `${unite.chemin}:${ligneDe(n)}`;
+      if (vus.has(cle)) return;
+      vus.add(cle);
+      constats.push(constat({
+        regle: 'C-FINGERPRINT-01', axe: 'C', severite: 'majeur', confiance: 'probable',
+        titre: 'Le widget teste navigator.webdriver',
+        fichier: unite.chemin, ligne: ligneDe(n),
+        extrait: extraireSource(unite.source, n),
+        constat: "Le code lit `navigator.webdriver`, la propriété que les navigateurs pilotés par automatisation (Playwright, Puppeteer, Selenium — dont le Chromium de l'axe D de cet outil) exposent à `true`.",
+        impact: "Ce test permet au widget de distinguer un audit automatisé d'une exécution réelle chez l'agent, et donc de rester sage pendant l'audit tout en agissant différemment une fois installé : c'est un contournement direct du contrôle en condition réelle, pas seulement un défaut de qualité.",
+        remediation: "Documenter dans le README la raison précise de ce test s'il en existe une légitime (par exemple désactiver une animation coûteuse en environnement de test). En l'absence de justification écrite, le retirer : un widget Grist n'a aucune raison fonctionnelle d'adapter son comportement à la présence d'automatisation.",
+        referentiels: ['OWASP — Anti-automation / evasion techniques', 'CWE-696'],
+      }));
+    };
     walk.simple(ast, {
       MemberExpression(n) {
-        const nom = nomPointe(n) || '';
-        if (!/(^|\.)navigator\.webdriver$/.test(nom)) return;
-        const cle = `${unite.chemin}:${ligneDe(n)}`;
-        if (vus.has(cle)) return;
-        vus.add(cle);
-        constats.push(constat({
-          regle: 'C-FINGERPRINT-01', axe: 'C', severite: 'majeur', confiance: 'probable',
-          titre: 'Le widget teste navigator.webdriver',
-          fichier: unite.chemin, ligne: ligneDe(n),
-          extrait: extraireSource(unite.source, n),
-          constat: "Le code lit `navigator.webdriver`, la propriété que les navigateurs pilotés par automatisation (Playwright, Puppeteer, Selenium — dont le Chromium de l'axe D de cet outil) exposent à `true`.",
-          impact: "Ce test permet au widget de distinguer un audit automatisé d'une exécution réelle chez l'agent, et donc de rester sage pendant l'audit tout en agissant différemment une fois installé : c'est un contournement direct du contrôle en condition réelle, pas seulement un défaut de qualité.",
-          remediation: "Documenter dans le README la raison précise de ce test s'il en existe une légitime (par exemple désactiver une animation coûteuse en environnement de test). En l'absence de justification écrite, le retirer : un widget Grist n'a aucune raison fonctionnelle d'adapter son comportement à la présence d'automatisation.",
-          referentiels: ['OWASP — Anti-automation / evasion techniques', 'CWE-696'],
-        }));
+        if (/(^|\.)navigator\.webdriver$/.test(sousAlias(n) || '')) signaler(n);
+      },
+      VariableDeclarator(n) {
+        if (n.init && litWebdriver(n.id) && estNavigator(n.init)) signaler(n);
+      },
+      AssignmentExpression(n) {
+        if (n.operator === '=' && litWebdriver(n.left) && estNavigator(n.right)) signaler(n);
       },
     });
   });
@@ -2192,12 +2169,13 @@ export function analyserEmpreinteAutomatisation(ctx) {
 export function analyserPersistanceHorsWidget(ctx) {
   const constats = [];
   const emplacements = [];
+  const sousAlias = nomSousAlias(ctx);
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.simple(ast, {
       CallExpression(n) {
-        const nom = nomPointe(n.callee) || '';
+        const nom = sousAlias(n.callee) || '';
         if (/serviceWorker\.register$/.test(nom)) {
           emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: 'Service Worker', cible: chaineLitterale(n.arguments[0]) });
         }
@@ -2320,12 +2298,13 @@ function estDansGestionnaireInteraction(ancetres) {
 export function analyserPressePapiers(ctx) {
   const constats = [];
   const vus = new Set();
+  const sousAlias = nomSousAlias(ctx);
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.ancestor(ast, {
       CallExpression(n, _state, ancetres) {
-        const nom = nomPointe(n.callee) || '';
+        const nom = sousAlias(n.callee) || '';
         if (!/(^|\.)clipboard\.(read|readText)$/.test(nom)) return;
         const cle = `${unite.chemin}:${ligneDe(n)}`;
         if (vus.has(cle)) return;

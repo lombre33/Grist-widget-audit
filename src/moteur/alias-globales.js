@@ -1,0 +1,118 @@
+/**
+ * Les noms que le widget donne aux API du navigateur (`const f = fetch`, `const st = localStorage`, `const { random } = Math`,
+ * `const send = window.fetch.bind(window)`), pour que les règles lisent `f(url)` comme `fetch(url)` et `st.setItem(k, v)` comme
+ * `localStorage.setItem(k, v)`. Sans cela, renommer l'API suffisait à ne plus être vu.
+ *
+ * Le suivi se fait par nom, tous fichiers de la surface confondus. Un nom n'est un alias que si **chaque** endroit qui le lie ou
+ * l'affecte (déclaration, paramètre, import renommé, affectation) le fait vers la même API : un `f` qui est ailleurs un paramètre ou
+ * une fonction du widget n'est pas lu comme `fetch`. Une règle voit ainsi au plus ce qu'elle verrait si le code était écrit sans alias,
+ * jamais un appel de plus que le code ne fait.
+ */
+import { pourChaqueUniteJs, nomPointe } from './analyse-js.js';
+
+/** Les objets et fonctions globaux dont un alias est suivi : ceux que les règles de l'axe C regardent. */
+const TETES = new Set([
+  'window', 'self', 'globalThis',
+  'fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest',
+  'navigator', 'document', 'Math', 'localStorage', 'sessionStorage', 'caches', 'indexedDB',
+  'eval', 'Function', 'setTimeout', 'setInterval', 'Worker', 'SharedWorker',
+]);
+const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
+
+/**
+ * Le chemin d'API que désigne une expression, sans appel ni accès calculé : `fetch`, `window.fetch` (donne `fetch`),
+ * `window.fetch.bind(window)` (donne `fetch`), `navigator.clipboard`, `window` ; null sinon.
+ */
+function cheminDesigne(n) {
+  if (n?.type === 'CallExpression' && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'bind') return cheminDesigne(n.callee.object);
+  if (n?.type !== 'Identifier' && n?.type !== 'MemberExpression') return null;
+  const nom = nomPointe(n);
+  if (!nom || nom.includes('()') || nom.includes('[]') || nom.startsWith('this')) return null;
+  const chemin = nom.replace(GLOBALES_DE_TETE, '');
+  return TETES.has(chemin.split('.')[0]) ? chemin : null;
+}
+
+/** Les noms locaux d'un motif de déstructuration `{ a, b: c, d: { e } }` lu dans `base`, avec le chemin d'API de chacun. */
+function liaisonsDeMotif(motif, base, lier) {
+  if (motif.type !== 'ObjectPattern') return;
+  const global = base === 'window' || base === 'self' || base === 'globalThis';
+  for (const p of motif.properties) {
+    if (p.type !== 'Property' || p.computed) continue;
+    const cle = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? String(p.key.value) : null;
+    if (!cle) continue;
+    const chemin = global ? cle : `${base}.${cle}`;
+    if (!TETES.has(chemin.split('.')[0])) continue;
+    const valeur = p.value?.type === 'AssignmentPattern' ? p.value.left : p.value;
+    if (valeur?.type === 'Identifier') lier(valeur.name, chemin);
+    else if (valeur) liaisonsDeMotif(valeur, chemin, lier);
+  }
+}
+
+const memos = new WeakMap();
+
+/**
+ * `Map` du nom local vers le chemin d'API (`'f' → 'fetch'`, `'cb' → 'navigator.clipboard'`, `'w' → 'window'`), pour la surface exécutée de `ctx`.
+ * Recalculée quand des fichiers s'ajoutent au contexte (le code qu'un `eval` littéral matérialise).
+ */
+export function aliasDesGlobales(ctx) {
+  const memo = memos.get(ctx);
+  if (memo && memo.nombre === ctx.fichiers.length) return memo.alias;
+
+  const liaisons = new Map();     // nom → nombre d'endroits où il est lié ou affecté
+  const sites = new Map();        // nom → chemins d'API que ces endroits lui donnent
+  const compter = (table, nom, valeur = 1) => table.set(nom, (table.get(nom) ?? 0) + valeur);
+  const lier = (nom, chemin) => {
+    if (!sites.has(nom)) sites.set(nom, new Map());
+    compter(sites.get(nom), chemin);
+  };
+
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
+    const sansValeur = [];        // `let f;` : une déclaration qui ne donne rien au nom
+    const enBoucle = new Set();   // `for (const x of …)` : la boucle lui donne une valeur
+    const lierValeur = (motif, valeur) => {
+      if (!valeur) return;
+      const chemin = cheminDesigne(valeur);
+      if (!chemin) return;
+      if (motif.type === 'Identifier') lier(motif.name, chemin);
+      else liaisonsDeMotif(motif, chemin, lier);
+    };
+    walk.simple(ast, {
+      VariablePattern(n) { compter(liaisons, n.name); },
+      VariableDeclarator(n) {
+        if (n.init) lierValeur(n.id, n.init);
+        else if (n.id.type === 'Identifier') sansValeur.push(n);
+      },
+      AssignmentExpression(n) { if (n.operator === '=') lierValeur(n.left, n.right); },
+      ForInStatement(n) { if (n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => enBoucle.add(d)); },
+      ForOfStatement(n) { if (n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => enBoucle.add(d)); },
+      // `import { run as exec } from './x.js'` : un nom de plus, d'une autre origine. `import { run }` désigne le `run` exporté, le même nom.
+      ImportSpecifier(n) { if (n.local.name !== n.imported.name) compter(liaisons, n.local.name); },
+      ImportDefaultSpecifier(n) { compter(liaisons, n.local.name); },
+      ImportNamespaceSpecifier(n) { compter(liaisons, n.local.name); },
+    });
+    for (const d of sansValeur) if (!enBoucle.has(d)) compter(liaisons, d.id.name, -1);
+  });
+
+  const alias = new Map();
+  for (const [nom, chemins] of sites) {
+    const total = [...chemins.values()].reduce((a, b) => a + b, 0);
+    if (chemins.size === 1 && total === liaisons.get(nom)) alias.set(nom, [...chemins.keys()][0]);
+  }
+  memos.set(ctx, { nombre: ctx.fichiers.length, alias });
+  return alias;
+}
+
+/**
+ * Une fonction `noeud → nom pointé` qui remet l'alias sous le nom de l'API : `f(url)` après `const f = fetch` se lit `fetch`, `st.setItem` après
+ * `const st = localStorage` se lit `localStorage.setItem`. Sans alias, le nom pointé tel que `nomPointe` le donne.
+ */
+export function nomSousAlias(ctx) {
+  const alias = aliasDesGlobales(ctx);
+  return (noeud) => {
+    const nom = nomPointe(noeud);
+    if (!nom || !alias.size) return nom;
+    const i = nom.indexOf('.');
+    const tete = i < 0 ? nom : nom.slice(0, i);
+    return alias.has(tete) ? alias.get(tete) + (i < 0 ? '' : nom.slice(i)) : nom;
+  };
+}
