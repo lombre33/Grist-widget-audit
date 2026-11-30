@@ -1,5 +1,6 @@
 /**
  * Axe A — Efficacité : deux motifs de lenteur que la lecture du code suffit à établir, dits en information.
+ * A-PERF-01 voit l'appel attendu en boucle, et celui qu'une fonction du widget attend (une fonction écrite une fois, appelée par son nom ; quatre rondes de remontée au plus).
  *
  * Ce que coûte une boucle dépend de la taille de la table que le widget lit, et le code ne la dit pas : une règle qui
  * pénaliserait un motif sans la connaître se tromperait plus souvent qu'elle n'aurait raison. Ces deux motifs se
@@ -10,6 +11,7 @@
  */
 import { constat } from '../moteur/modele.js';
 import { pourChaqueUniteJs, nomPointe } from '../moteur/analyse-js.js';
+import { nomSousAlias, declarationsDe } from '../moteur/alias-globales.js';
 
 const BOUCLES = new Set(['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement']);
 const FONCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -55,16 +57,65 @@ function constatDuMotif(trouvailles, { regle, titre, constat: texte, impact, rem
   });
 }
 
+/** Les rondes de la remontée d'une fonction du widget à celle qui l'attend : `a` attend `b` qui attend `grist.docApi…` se lit en trois rondes au plus. */
+const RONDES = 4;
+
+/**
+ * Les fonctions du widget, appelées par leur nom, dont l'exécution attend un appel qui sort du navigateur : `async function enregistrer(l) { await grist.docApi.applyUserActions(…); }`,
+ * directement ou par une autre de ces fonctions (`await` d'un appel, ou appel rendu, dont l'appelant attend le résultat). Seule une fonction que le widget écrit une fois,
+ * sous un nom qu'il ne lie nulle part ailleurs, compte : un nom défini deux fois, ou aussi paramètre, ne dit pas laquelle s'exécute.
+ */
+function fonctionsQuiAttendentUnAppelDistant(ctx, nomSous) {
+  const definitions = new Map();   // nom → ce que chaque fonction écrite sous ce nom attend : { distant, appelees }
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true, ignorerVendorise: true }, ({ ast, walk }) => {
+    if (!ast) return;
+    const lire = (nom, f) => {
+      const etat = { distant: false, appelees: new Set() };
+      const dire = (appel) => {
+        if (appel?.type !== 'CallExpression') return;
+        const appele = nomSous(appel.callee);
+        if (appele && estAppelDistant(appele)) etat.distant = true;
+        else if (appel.callee.type === 'Identifier') etat.appelees.add(appel.callee.name);
+      };
+      if (f.body.type === 'CallExpression') dire(f.body);   // `async (l) => grist.docApi.applyUserActions(…)`
+      // sans entrer dans les fonctions que celle-ci contient : leur exécution n'est pas la sienne
+      walk.recursive(f.body, null, {
+        FunctionDeclaration() {}, FunctionExpression() {}, ArrowFunctionExpression() {},
+        AwaitExpression(a, st, c) { dire(a.argument); c(a.argument, st); },
+        ReturnStatement(r, st, c) { dire(r.argument); if (r.argument) c(r.argument, st); },
+      });
+      definitions.set(nom, [...(definitions.get(nom) ?? []), etat]);
+    };
+    walk.simple(ast, {
+      FunctionDeclaration(n) { if (n.id) lire(n.id.name, n); },
+      VariableDeclarator(n) { if (n.id.type === 'Identifier' && (n.init?.type === 'FunctionExpression' || n.init?.type === 'ArrowFunctionExpression')) lire(n.id.name, n.init); },
+    });
+  });
+
+  const uniques = new Map([...definitions].filter(([nom, liste]) => liste.length === 1 && declarationsDe(ctx, nom) === 1).map(([nom, [etat]]) => [nom, etat]));
+  const oui = new Set([...uniques].filter(([, e]) => e.distant).map(([nom]) => nom));
+  for (let ronde = 0; ronde < RONDES; ronde++) {
+    let neuf = false;
+    for (const [nom, e] of uniques) if (!oui.has(nom) && [...e.appelees].some((a) => oui.has(a))) { oui.add(nom); neuf = true; }
+    if (!neuf) break;
+  }
+  return oui;
+}
+
 export function analyserEfficacite(ctx) {
   const appels = [];
   const concatenations = [];
+  const nomSous = nomSousAlias(ctx);
+  const par = fonctionsQuiAttendentUnAppelDistant(ctx, nomSous);
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true, ignorerVendorise: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.ancestor(ast, {
       AwaitExpression(n, _etat, ancetres) {
-        const nom = n.argument.type === 'CallExpression' ? nomPointe(n.argument.callee) : null;
-        if (nom && estAppelDistant(nom) && estRepete(ancetres, false)) appels.push({ fichier: unite.chemin, ligne: ligneDe(n) });
+        if (n.argument.type !== 'CallExpression' || !estRepete(ancetres, false)) return;
+        const nom = nomSous(n.argument.callee);
+        if (nom && estAppelDistant(nom)) appels.push({ fichier: unite.chemin, ligne: ligneDe(n) });
+        else if (n.argument.callee.type === 'Identifier' && par.has(n.argument.callee.name)) appels.push({ fichier: unite.chemin, ligne: ligneDe(n), par: n.argument.callee.name });
       },
       AssignmentExpression(n, _etat, ancetres) {
         if (n.operator === '+=' && estInnerHtml(n.left) && estRepete(ancetres, true)) concatenations.push({ fichier: unite.chemin, ligne: ligneDe(n) });
@@ -76,7 +127,7 @@ export function analyserEfficacite(ctx) {
     constatDuMotif(appels, {
       regle: 'A-PERF-01',
       titre: (n) => `${n} appel(s) à Grist ou au réseau attendu(s) un à un dans une boucle`,
-      constat: "Un appel à l'API de Grist ou à `fetch` est attendu (`await`) à chaque tour d'une boucle : les appels s'exécutent l'un après l'autre, chacun attendant la réponse du précédent.",
+      constat: "Un appel à l'API de Grist ou à `fetch` est attendu (`await`) à chaque tour d'une boucle, directement ou par une fonction du widget qui l'attend (`par`, dans le détail) : les appels s'exécutent l'un après l'autre, chacun attendant la réponse du précédent.",
       impact: "Avec N tours, le temps total est N fois la durée d'un aller-retour : mille lignes font mille allers-retours en série. Le motif signale un risque, sans conséquence si la boucle est courte, et voulu quand l'ordre des écritures ou une limite de débit l'exige.",
       remediation: "Regrouper les appels en un seul (une liste d'actions pour `applyUserActions`, la table entière pour `fetchTable`), ou lancer les appels indépendants ensemble avec `Promise.all`, si l'ordre et la limite de débit le permettent.",
     }),

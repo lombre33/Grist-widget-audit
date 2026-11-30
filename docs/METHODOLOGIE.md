@@ -133,8 +133,8 @@ page exécute se compare.
 
 Deux motifs de lenteur se disent en information (A-PERF-01 et A-PERF-02), sans
 pénalité : un appel à l'API de Grist ou à `fetch` attendu (`await`) à chaque tour
-d'une boucle, et `innerHTML +=` dans une boucle ou dans le rappel d'un parcours
-de tableau. Ce que coûte une boucle dépend de la taille de la table que le
+d'une boucle (directement, ou par une fonction du widget qui l'attend), et
+`innerHTML +=` dans une boucle ou dans le rappel d'un parcours de tableau. Ce que coûte une boucle dépend de la taille de la table que le
 widget lit, et le code ne la dit pas : une règle qui pénaliserait un motif sans
 la connaître se tromperait plus souvent qu'elle n'aurait raison. Ces deux motifs
 se reconnaissent sans elle, le constat dit où ils sont, et l'auditeur juge si la

@@ -81,3 +81,54 @@ test('les deux règles ne lisent que le code que la page exécute et que le widg
 test('les deux règles font partie de l\'axe A', () => {
   assert.ok(reglesA.includes(analyserEfficacite));
 });
+
+const FONCTION_QUI_ECRIT = "async function enregistrer(l) { await grist.docApi.applyUserActions([['UpdateRecord', 'T', l.id, { A: 1 }]]); }\n";
+
+test('A-PERF-01 : un appel à Grist attendu à chaque tour par une fonction du widget est signalé à la ligne du await, avec la fonction nommée', () => {
+  for (const source of [
+    `${FONCTION_QUI_ECRIT}async function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+    `const enregistrer = async (l) => { await fetch('/x', { body: l }); };\nasync function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+    `const enregistrer = async (l) => grist.docApi.applyUserActions([l]);\nasync function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+    `function enregistrer(l) { return grist.docApi.applyUserActions([l]); }\nasync function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+    // par deux fonctions du widget, puis par un alias de l'API
+    `async function ecrire(l) { await grist.docApi.applyUserActions([l]); }\nasync function enregistrer(l) { await ecrire(l); }\nasync function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+    `const send = fetch;\nasync function enregistrer(l) { await send('/x'); }\nasync function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+  ]) {
+    const [c, ...autres] = constatsDe(source);
+    assert.ok(c, source);
+    assert.equal(autres.length, 0, source);
+    assert.equal(c.regle, 'A-PERF-01');
+    assert.equal(c.severite, 'info');
+    assert.equal(c.preuve.emplacements.length, 1, source);
+    assert.equal(c.preuve.emplacements[0].par, 'enregistrer', source);
+    assert.equal(c.preuve.emplacements[0].ligne, source.split('\n').findIndex((l) => /^\s+await enregistrer\(l\)/.test(l)) + 1, source);
+  }
+});
+
+test("A-PERF-01 : une fonction qui ne fait pas attendre un appel distant, définie deux fois, ou un nom lié ailleurs ne sont pas signalés", () => {
+  const maj = 'async function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}';
+  for (const source of [
+    // l'appel est lancé sans être attendu ni rendu : attendre la fonction n'attend pas Grist
+    `function enregistrer(l) { grist.docApi.applyUserActions([l]); }\n${maj}`,
+    // l'appel est dans une fonction que la fonction contient, non exécutée par elle
+    `function enregistrer(l) { const plus = async () => { await fetch('/x'); }; return plus; }\n${maj}`,
+    // deux fonctions de ce nom, ou un nom aussi paramètre : on ne sait pas laquelle s'exécute
+    `${FONCTION_QUI_ECRIT}function enregistrer(l) { return l; }\n${maj}`,
+    `${FONCTION_QUI_ECRIT}async function maj(ls, enregistrer) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+    // hors boucle, ou dans un rappel que la boucle ne fait pas tourner
+    `${FONCTION_QUI_ECRIT}async function maj(l) { await enregistrer(l); }`,
+    `${FONCTION_QUI_ECRIT}async function maj(ls) { await Promise.all(ls.map((l) => enregistrer(l))); }`,
+    // une fonction qui n'appelle rien de distant, ni directement ni par une autre
+    `async function pause() { await new Promise((r) => setTimeout(r, 10)); }\nasync function maj(ls) {\n  for (const l of ls) {\n    await pause(l);\n  }\n}`,
+    // une méthode ou une fonction d'un objet n'est pas suivie par son nom seul
+    `const o = { async enregistrer(l) { await fetch('/x'); } };\nasync function maj(ls) {\n  for (const l of ls) {\n    await enregistrer(l);\n  }\n}`,
+  ]) assert.deepEqual(reglesDe(source), [], source);
+});
+
+test("A-PERF-01 : la remontée de fonction en fonction s'arrête aux quatre rondes, une fonction qui s'appelle elle-même ne boucle pas", () => {
+  const chaine = (n) => Array.from({ length: n }, (_, i) => `async function f${i}(l) { await f${i + 1}(l); }`).join('\n') + `\nasync function f${n}(l) { await fetch('/x'); }`;
+  const maj = '\nasync function maj(ls) {\n  for (const l of ls) {\n    await f0(l);\n  }\n}';
+  assert.deepEqual(reglesDe(chaine(3) + maj), ['A-PERF-01'], 'quatre fonctions : dit');
+  assert.deepEqual(reglesDe(chaine(8) + maj), [], 'plus loin : non dit, jamais un appel de plus que le code ne fait');
+  assert.deepEqual(reglesDe('async function f(l) { await f(l); }\nasync function maj(ls) {\n  for (const l of ls) {\n    await f(l);\n  }\n}'), []);
+});
