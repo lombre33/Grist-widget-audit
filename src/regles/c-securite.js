@@ -116,10 +116,54 @@ function constatProxyCors({ unite, ligne, canal, h, cible }) {
   });
 }
 
+const CIBLES_RESEAU = new Set(['fetch', 'WebSocket', 'EventSource', 'navigator.sendBeacon']);
+const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
+
+/** Le nom d'une API globale que désigne une expression : `fetch`, `window.fetch`, `window.fetch.bind(window)`, `window` ; null sinon. */
+function globaleDesignee(n) {
+  if (n?.type === 'CallExpression' && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'bind') return globaleDesignee(n.callee.object);
+  const nom = nomPointe(n);
+  return nom ? nom.replace(GLOBALES_DE_TETE, '') : null;
+}
+
+/**
+ * Les noms que le widget donne aux API réseau (`const f = fetch`, `const send = window.fetch.bind(window)`, `const { fetch: f, sendBeacon } = window / navigator`),
+ * tous fichiers confondus et sans portée (le suivi par nom peut faire voir un appel de plus, jamais en cacher un) : `alias` va du nom local au nom de l'API.
+ */
+function aliasReseau(ctx) {
+  const alias = new Map();
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
+    const lier = (motif, valeur) => {
+      const api = globaleDesignee(valeur);
+      if (motif.type === 'Identifier') {
+        if (CIBLES_RESEAU.has(api)) alias.set(motif.name, api);
+      } else if (motif.type === 'ObjectPattern' && (api === 'window' || api === 'self' || api === 'globalThis' || api === 'navigator')) {
+        for (const p of motif.properties) {
+          const local = p.value?.type === 'AssignmentPattern' ? p.value.left : p.value;
+          const nom = p.type === 'Property' && !p.computed && local?.type === 'Identifier' ? `${api === 'navigator' ? 'navigator.' : ''}${p.key.name}` : null;
+          if (CIBLES_RESEAU.has(nom)) alias.set(local.name, nom);
+        }
+      }
+    };
+    walk.simple(ast, {
+      VariableDeclarator(n) { if (n.init) lier(n.id, n.init); },
+      AssignmentExpression(n) { if (n.operator === '=') lier(n.left, n.right); },
+    });
+  });
+  return alias;
+}
+
 /** Appels réseau sortants dans le code JavaScript exécuté. */
 export function analyserSortiesReseau(ctx) {
   const constats = [];
   const vus = new Set();
+  const alias = aliasReseau(ctx);
+  /** Le nom pointé d'un appelé, l'alias d'une API réseau remis sous son nom : `f(url)` après `const f = fetch` se lit `fetch`. */
+  const nomDeAppele = (callee) => {
+    const nom = nomPointe(callee) || '';
+    const [tete, ...suite] = nom.split('.');
+    return alias.has(tete) ? [alias.get(tete), ...suite].join('.') : nom;
+  };
 
   /** `protection` : pour un module chargé par son adresse, ce que `importsDistants` dit de l'empreinte qui le protège (fonction, calculée seulement si le constat est émis). */
   const signaler = ({ unite, ligne, canal, cible, dynamique, protection = null }) => {
@@ -193,20 +237,27 @@ export function analyserSortiesReseau(ctx) {
 
     walk.simple(ast, {
       CallExpression(n) {
-        const nom = nomPointe(n.callee) || '';
-        if (/(^|\.)fetch$/.test(nom)) appel(n, 'fetch()', n.arguments[0]);
-        if (/\.open$/.test(nom) && n.arguments.length >= 2) appel(n, 'XMLHttpRequest', n.arguments[1]);
-        if (/sendBeacon$/.test(nom)) appel(n, 'navigator.sendBeacon()', n.arguments[0]);
+        // `fetch.call(window, url)` et `fetch.apply(null, [url])` : même appel, les arguments décalés.
+        const indirect = /^(.*)\.(call|apply)$/.exec(nomDeAppele(n.callee));
+        const nom = indirect ? indirect[1] : nomDeAppele(n.callee);
+        const args = !indirect ? n.arguments : indirect[2] === 'call' ? n.arguments.slice(1) : n.arguments[1]?.type === 'ArrayExpression' ? n.arguments[1].elements : [];
+        if (/(^|\.)fetch$/.test(nom)) appel(n, 'fetch()', args[0]);
+        // Une bibliothèque d'appel réseau par son nom usuel : `$.get(url)`, `jQuery.ajax({ url })`, `axios.post(url)`.
+        const [objet, methode, ...reste] = nom.replace(GLOBALES_DE_TETE, '').split('.');
+        const requete = METHODES_DE_BIBLIOTHEQUE[objet]?.includes(methode) && !reste.length ? urlDeLaRequete(args[0]) : null;
+        if (requete) appel(n, `${objet}.${methode}()`, requete);
+        if (/\.open$/.test(nom) && args.length >= 2) appel(n, 'XMLHttpRequest', args[1]);
+        if (/sendBeacon$/.test(nom)) appel(n, 'navigator.sendBeacon()', args[0]);
         if (/importScripts$/.test(nom)) {
           // `importScripts(a, b, c)` charge TOUS ses arguments, pas seulement
           // le premier — un seul appel avec une source sûre en tête et une
           // source externe en second argument échappait entièrement à ce
           // constat avant cette boucle.
-          for (const arg of n.arguments) appel(n, 'importScripts()', arg);
+          for (const arg of args) appel(n, 'importScripts()', arg);
         }
       },
       NewExpression(n) {
-        const nom = nomPointe(n.callee) || '';
+        const nom = nomDeAppele(n.callee).split('.').pop();   // `new window.WebSocket(…)` et `new WS(…)` après `const WS = WebSocket`, comme `new WebSocket(…)`
         if (/^(WebSocket|EventSource)$/.test(nom)) appel(n, nom, n.arguments[0]);
       },
       // `import('https://a' + '.org/m.js')` : un littéral simple est lu plus bas par `importsDistants`, sa concaténation de littéraux non.
@@ -225,7 +276,19 @@ export function analyserSortiesReseau(ctx) {
 }
 
 /** Les canaux par lesquels du code est chargé (et non une requête de données) : le constat le dit. */
-const CANAUX_DE_CODE = new Set(['import() distant', 'import statique', 'export … from']);
+const CANAUX_DE_CODE = new Set(['import() distant', 'import statique', 'export … from', '$.getScript()', 'jQuery.getScript()']);
+
+/** `$.get`, `jQuery.ajax`, `axios.post`… : seulement l'objet de la bibliothèque par son nom usuel, jamais une méthode `get` d'un autre objet (`Map.get`). */
+const METHODES_DE_JQUERY = ['ajax', 'get', 'post', 'getJSON', 'getScript'];
+const METHODES_DE_CLIENT = ['request', 'get', 'post', 'put', 'patch', 'delete', 'head'];
+const METHODES_DE_BIBLIOTHEQUE = Object.assign(Object.create(null), { $: METHODES_DE_JQUERY, jQuery: METHODES_DE_JQUERY, axios: METHODES_DE_CLIENT, ky: METHODES_DE_CLIENT });
+
+/** L'adresse que vise l'appel : son premier argument, ou la propriété `url` quand c'est un objet d'options (`$.ajax({ url })`) ; null si l'objet n'en porte pas. */
+function urlDeLaRequete(arg) {
+  if (arg?.type !== 'ObjectExpression') return arg ?? null;
+  const prop = arg.properties.find((p) => p.type === 'Property' && !p.computed && (p.key.name ?? p.key.value) === 'url');
+  return prop ? prop.value : null;
+}
 
 const MENTION_GABARIT_RESSOURCE = 'dans un `<template>` : ne se charge et ne s\'active qu\'une fois le gabarit cloné puis inséré';
 const precise = (texte, mention) => (mention ? `${texte} Précision : ${mention}.` : texte);
@@ -1917,9 +1980,46 @@ export function analyserCspPermissive(ctx) {
 // C-PM / C-STOCK / C-SECRET
 // ---------------------------------------------------------------------------
 
-/** Écoute de postMessage sans vérification d'origine. */
+const FONCTIONS_JS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
+/** Un gestionnaire de message qui contrôle son émetteur : `event.origin`, ou `event.source`. */
+const CONTROLE_L_EMETTEUR = /\.origin\b|\.source\b/;
+
+/**
+ * Les fonctions du widget par leur nom (déclaration, ou constante initialisée par une fonction), tous fichiers confondus : un gestionnaire passé par son nom
+ * (`addEventListener('message', surMessage)`) se lit là. `verifient` : les noms dont TOUTES les définitions contrôlent l'émetteur ; un nom défini deux fois,
+ * dont une sans contrôle, ne l'est pas (le suivi par nom peut faire voir un défaut de plus, jamais en cacher un).
+ */
+function fonctionsParNom(ctx) {
+  const connues = new Set();
+  const sansControle = new Set();
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk, unite }) => {
+    const noter = (nom, noeud) => {
+      connues.add(nom);
+      if (!CONTROLE_L_EMETTEUR.test(unite.source.slice(noeud.start, noeud.end))) sansControle.add(nom);
+    };
+    walk.simple(ast, {
+      FunctionDeclaration(n) { if (n.id) noter(n.id.name, n); },
+      VariableDeclarator(n) { if (n.id.type === 'Identifier' && FONCTIONS_JS.has(n.init?.type)) noter(n.id.name, n.init); },
+    });
+  });
+  return { connues, verifient: new Set([...connues].filter((nom) => !sansControle.has(nom))) };
+}
+
+/** Le nom de la fonction du widget que l'écouteur reçoit (`surMessage`, `surMessage.bind(this)`), ou null quand il reçoit autre chose. */
+function nomDuGestionnaire(arg) {
+  if (arg?.type === 'Identifier') return arg.name;
+  const lie = arg?.type === 'CallExpression' && arg.callee.type === 'MemberExpression' && !arg.callee.computed && arg.callee.property.name === 'bind';
+  return lie && arg.callee.object.type === 'Identifier' ? arg.callee.object.name : null;
+}
+
+/**
+ * Écoute de postMessage sans vérification d'origine. Le gestionnaire se lit où il est écrit : dans l'appel, ou, passé par son nom, dans sa définition (d'un autre
+ * fichier aussi) ; un gestionnaire qui n'en fait qu'appeler une fonction du widget qui contrôle l'émetteur compte. Un gestionnaire qu'on ne peut pas lire
+ * (`this.surMessage`, nom défini hors du widget) n'est pas dit « sans vérification » : le constat reste, à vérifier.
+ */
 export function analyserPostMessage(ctx) {
   const constats = [];
+  const fonctions = fonctionsParNom(ctx);
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.simple(ast, {
@@ -1928,15 +2028,29 @@ export function analyserPostMessage(ctx) {
         if (!/addEventListener$/.test(nom)) return;
         if (chaineLitterale(n.arguments[0]) !== 'message') return;
 
-        const corps = extraireSource(unite.source, n.arguments[1]);
-        const verifie = /\.origin\b/.test(corps) || /\.source\b/.test(corps);
+        const gestionnaire = n.arguments[1];
+        const nomme = nomDuGestionnaire(gestionnaire);
+        let verifie = CONTROLE_L_EMETTEUR.test(gestionnaire ? unite.source.slice(gestionnaire.start, gestionnaire.end) : '');
+        let illisible = false;
+        if (!verifie && nomme) {
+          verifie = fonctions.verifient.has(nomme);
+          illisible = !verifie && !fonctions.connues.has(nomme);
+        } else if (!verifie && FONCTIONS_JS.has(gestionnaire?.type)) {
+          const appelees = [];
+          walk.simple(gestionnaire, { CallExpression(c) { if (c.callee.type === 'Identifier') appelees.push(c.callee.name); } });
+          verifie = appelees.some((appelee) => fonctions.verifient.has(appelee));
+        } else if (!verifie) {
+          illisible = true;
+        }
         if (verifie) return;
 
         constats.push(constat({
-          regle: 'C-PM-01', axe: 'C', severite: 'majeur', confiance: 'probable',
+          regle: 'C-PM-01', axe: 'C', severite: 'majeur', confiance: illisible ? 'a_verifier' : 'probable',
           titre: "Écoute de messages inter-fenêtres sans vérification de l'origine",
           fichier: unite.chemin, ligne: ligneDe(n),
-          constat: "Un gestionnaire `message` est installé sans que `event.origin` ne soit testé dans son corps.",
+          constat: illisible
+            ? "Un gestionnaire `message` est installé, mais son code n'a pas pu être lu (il est passé par une expression que l'analyse ne suit pas) : rien n'établit qu'il teste `event.origin`."
+            : "Un gestionnaire `message` est installé sans que `event.origin` ne soit testé dans son corps.",
           impact: "N'importe quelle page capable d'obtenir une référence vers la fenêtre du widget peut lui envoyer un message forgé. Si ce message pilote une écriture dans le document, un site tiers peut agir sur les données de l'agent.",
           remediation: "Comparer `event.origin` à l'origine attendue de l'instance Grist avant tout traitement, et ignorer le message sinon.",
           referentiels: ['CWE-346', 'OWASP — HTML5 Security Cheat Sheet'],
@@ -1973,6 +2087,9 @@ export function analyserStockage(ctx) {
       AssignmentExpression(n) {
         const nom = nomPointe(n.left) || '';
         if (/document\.cookie$/.test(nom)) emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: 'cookie', cle: null });
+        // `localStorage.cle = valeur`, `localStorage['cle'] = valeur` : la même écriture que `setItem`.
+        const stockage = n.left.type === 'MemberExpression' ? (nomPointe(n.left.object) || '').match(/(?:^|\.)(localStorage|sessionStorage)$/) : null;
+        if (stockage) emplacements.push({ fichier: unite.chemin, ligne: ligneDe(n), mecanisme: stockage[1], cle: n.left.computed ? chaineLitterale(n.left.property) : n.left.property.name });
       },
     });
   });
