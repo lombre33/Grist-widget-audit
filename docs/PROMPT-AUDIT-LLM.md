@@ -480,8 +480,8 @@ C'est l'axe le plus dense du référentiel — largement devant les autres rien 
 **C-PM — postMessage**
 | Règle | Déclenchement | Sévérité |
 |---|---|---|
-| C-PM-01 | Écoute `addEventListener('message', …)` sans vérification de `event.origin`/`event.source` dans le gestionnaire : écrit dans l'appel, ou défini sous son nom ailleurs dans le widget (`surMessage`, `surMessage.bind(this)`, autre fichier compris, dont toutes les définitions doivent contrôler), ou une fonction du widget qu'il appelle et qui contrôle | majeur, probable (à_vérifier quand le gestionnaire ne se lit pas : `this.surMessage`, nom défini hors du widget) |
-| C-PM-02 | Émission `postMessage(msg, '*')` où `msg` n'est pas un simple relais transparent d'un paramètre reçu tel quel (exclut les relais RPC génériques type `grain-rpc`) | majeur |
+| C-PM-01 | Écoute `addEventListener('message', …)` (le nom d'évènement peut être une constante) ou `window.onmessage = …` (seulement `window.` : dans un worker, `onmessage` écoute son parent ; le relais de transport de `grist-plugin-api.js`, `(e) => rpc.receiveMessage(e.data)` avec `setSendMessage` dans le même fichier, est la bibliothèque et n'est pas dit) sans vérification de `event.origin`/`event.source` dans le gestionnaire : écrit dans l'appel, ou défini sous son nom ailleurs dans le widget (`surMessage`, `surMessage.bind(this)`, autre fichier compris, dont toutes les définitions doivent contrôler), ou une fonction du widget qu'il appelle et qui contrôle | majeur, probable (à_vérifier quand le gestionnaire ne se lit pas : `this.surMessage`, nom défini hors du widget) |
+| C-PM-02 | Émission `postMessage(msg, '*')` (l'origine peut être une constante littérale que le widget ne réaffecte pas, ou `{ targetOrigin: '*' }` ; un `postMessage` renommé par `const send = window.parent.postMessage.bind(…)` se lit) où `msg` n'est pas un simple relais transparent d'un paramètre reçu tel quel (exclut les relais RPC génériques type `grain-rpc`) | majeur |
 
 **C-STOCK / C-SECRET / C-CRYPTO**
 | Règle | Déclenchement | Sévérité |

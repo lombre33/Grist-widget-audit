@@ -16,7 +16,7 @@ const TETES = new Set([
   'fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest',
   'navigator', 'document', 'Math', 'localStorage', 'sessionStorage', 'caches', 'indexedDB',
   'eval', 'Function', 'setTimeout', 'setInterval', 'Worker', 'SharedWorker',
-  'location', 'open',
+  'location', 'open', 'parent', 'top', 'opener',
 ]);
 /** Les balises dont le code garde un nom (`const img = new Image()`, `const f = document.createElement('form')`) : celles qui chargent ou envoient, et celles que C-EXFIL-05 lit déjà. */
 const BALISES_SUIVIES = new Set(['img', 'iframe', 'audio', 'video', 'embed', 'object', 'form', 'script', 'link']);
@@ -86,6 +86,8 @@ function nomsDeLaSurface(ctx) {
       if (!valeur) return;
       const balise = motif.type === 'Identifier' ? baliseCreee(valeur) : null;
       if (balise) return lier(motif.name, `#${balise}`);
+      const texte = motif.type === 'Identifier' ? chaineLitterale(valeur) : null;
+      if (texte !== null) return lier(motif.name, `=${texte}`);
       const chemin = cheminDesigne(valeur);
       if (!chemin) return;
       if (motif.type === 'Identifier') lier(motif.name, chemin);
@@ -113,14 +115,16 @@ function nomsDeLaSurface(ctx) {
 
   const alias = new Map();
   const elements = new Map();
+  const textes = new Map();
   for (const [nom, chemins] of sites) {
     const total = [...chemins.values()].reduce((a, b) => a + b, 0);
     if (chemins.size !== 1 || total !== liaisons.get(nom)) continue;
     const [chemin] = chemins.keys();
     if (chemin.startsWith('#')) elements.set(nom, chemin.slice(1));
+    else if (chemin.startsWith('=')) textes.set(nom, chemin.slice(1));
     else alias.set(nom, chemin);
   }
-  const resultat = { nombre: ctx.fichiers.length, alias, elements, liaisons, affectations };
+  const resultat = { nombre: ctx.fichiers.length, alias, elements, textes, liaisons, affectations };
   memos.set(ctx, resultat);
   return resultat;
 }
@@ -130,6 +134,15 @@ export const aliasDesGlobales = (ctx) => nomsDeLaSurface(ctx).alias;
 
 /** `Map` du nom local vers la balise que le code lui a créée, quand chaque endroit qui lie ce nom lui en crée une du même type (`const img = new Image()` : `'img' → 'img'`). */
 export const elementsCrees = (ctx) => nomsDeLaSurface(ctx).elements;
+
+/**
+ * Une fonction `noeud → texte` : la chaîne qu'un littéral écrit, ou que porte un nom dont chaque endroit qui le lie lui donne la même chaîne littérale
+ * (`const ORIGINE = '*'` : `ORIGINE` vaut `'*'`) ; null sinon.
+ */
+export function texteDe(ctx) {
+  const { textes } = nomsDeLaSurface(ctx);
+  return (noeud) => chaineLitterale(noeud) ?? (noeud?.type === 'Identifier' ? textes.get(noeud.name) ?? null : null);
+}
 
 /**
  * Vrai si le widget déclare ce nom quelque part (variable, paramètre, fonction, classe, `catch`, import) sans que ce soit un alias d'API suivi : le nom n'est

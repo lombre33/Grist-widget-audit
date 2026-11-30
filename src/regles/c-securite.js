@@ -29,7 +29,7 @@ import { analyserRelecteur } from './c-relecteur.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { analyserAccesGrist } from './c-grist.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
-import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, baliseCreee } from '../moteur/alias-globales.js';
+import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, baliseCreee, texteDe } from '../moteur/alias-globales.js';
 
 export { analyserAccesGrist };
 
@@ -2084,6 +2084,21 @@ function nomDuGestionnaire(arg) {
 }
 
 /**
+ * Le relais de transport de `grist-plugin-api.js` (grain-rpc), que tout widget embarque : `window.onmessage = (e) => rpc.receiveMessage(e.data)`. Il remet le message,
+ * tel quel, au `receiveMessage` que le même fichier définit avec son `setSendMessage` : ce fichier est la bibliothèque, non le widget. Reconnu par cette forme (un fichier
+ * renommé ou regroupé la garde), comme `estRelaisTransparent` côté émission.
+ */
+function estRelaisDeTransport(gestionnaire, source) {
+  if (!FONCTIONS_JS.has(gestionnaire?.type) || gestionnaire.params.length !== 1 || gestionnaire.params[0].type !== 'Identifier') return false;
+  const corps = gestionnaire.body.type === 'BlockStatement' ? (gestionnaire.body.body.length === 1 ? gestionnaire.body.body[0] : null) : gestionnaire.body;
+  const appel = corps?.type === 'ExpressionStatement' ? corps.expression : corps;
+  const [arg, ...reste] = appel?.type === 'CallExpression' ? appel.arguments : [];
+  return appel?.type === 'CallExpression' && appel.callee.type === 'MemberExpression' && !appel.callee.computed && appel.callee.property.name === 'receiveMessage' &&
+    !reste.length && arg?.type === 'MemberExpression' && !arg.computed && arg.property.name === 'data' && arg.object.type === 'Identifier' && arg.object.name === gestionnaire.params[0].name &&
+    /\bsetSendMessage\b/.test(source) && /\breceiveMessage\s*\(/.test(source);
+}
+
+/**
  * Écoute de postMessage sans vérification d'origine. Le gestionnaire se lit où il est écrit : dans l'appel, ou, passé par son nom, dans sa définition (d'un autre
  * fichier aussi) ; un gestionnaire qui n'en fait qu'appeler une fonction du widget qui contrôle l'émetteur compte. Un gestionnaire qu'on ne peut pas lire
  * (`this.surMessage`, nom défini hors du widget) n'est pas dit « sans vérification » : le constat reste, à vérifier.
@@ -2091,41 +2106,51 @@ function nomDuGestionnaire(arg) {
 export function analyserPostMessage(ctx) {
   const constats = [];
   const fonctions = fonctionsParNom(ctx);
+  const texte = texteDe(ctx);
+  const { global } = designationsGlobales(ctx);
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
+
+    /** Un gestionnaire `message` installé en `n` : lu là où il est écrit, ou dans sa définition quand il est passé par son nom. */
+    const lire = (n, gestionnaire) => {
+      const nomme = nomDuGestionnaire(gestionnaire);
+      let verifie = CONTROLE_L_EMETTEUR.test(gestionnaire ? unite.source.slice(gestionnaire.start, gestionnaire.end) : '');
+      let illisible = false;
+      if (!verifie && nomme) {
+        verifie = fonctions.verifient.has(nomme);
+        illisible = !verifie && !fonctions.connues.has(nomme);
+      } else if (!verifie && FONCTIONS_JS.has(gestionnaire?.type)) {
+        const appelees = [];
+        walk.simple(gestionnaire, { CallExpression(c) { if (c.callee.type === 'Identifier') appelees.push(c.callee.name); } });
+        verifie = appelees.some((appelee) => fonctions.verifient.has(appelee));
+      } else if (!verifie) {
+        illisible = true;
+      }
+      if (verifie) return;
+
+      constats.push(constat({
+        regle: 'C-PM-01', axe: 'C', severite: 'majeur', confiance: illisible ? 'a_verifier' : 'probable',
+        titre: "Écoute de messages inter-fenêtres sans vérification de l'origine",
+        fichier: unite.chemin, ligne: ligneDe(n),
+        constat: illisible
+          ? "Un gestionnaire `message` est installé, mais son code n'a pas pu être lu (il est passé par une expression que l'analyse ne suit pas) : rien n'établit qu'il teste `event.origin`."
+          : "Un gestionnaire `message` est installé sans que `event.origin` ne soit testé dans son corps.",
+        impact: "N'importe quelle page capable d'obtenir une référence vers la fenêtre du widget peut lui envoyer un message forgé. Si ce message pilote une écriture dans le document, un site tiers peut agir sur les données de l'agent.",
+        remediation: "Comparer `event.origin` à l'origine attendue de l'instance Grist avant tout traitement, et ignorer le message sinon.",
+        referentiels: ['CWE-346', 'OWASP — HTML5 Security Cheat Sheet'],
+      }));
+    };
+
     walk.simple(ast, {
+      // `window.onmessage = surMessage` : le même gestionnaire, installé sans `addEventListener`. Seul `window.` est lu : dans un worker, `onmessage` écoute son parent, non une page tierce.
+      AssignmentExpression(n) {
+        if (n.operator === '=' && n.left.type === 'MemberExpression' && global(n.left) === 'window.onmessage' && !(n.right.type === 'Literal' && n.right.value === null) &&
+            !estRelaisDeTransport(n.right, unite.source)) lire(n, n.right);
+      },
       CallExpression(n) {
-        const nom = nomPointe(n.callee) || '';
-        if (!/addEventListener$/.test(nom)) return;
-        if (chaineLitterale(n.arguments[0]) !== 'message') return;
-
-        const gestionnaire = n.arguments[1];
-        const nomme = nomDuGestionnaire(gestionnaire);
-        let verifie = CONTROLE_L_EMETTEUR.test(gestionnaire ? unite.source.slice(gestionnaire.start, gestionnaire.end) : '');
-        let illisible = false;
-        if (!verifie && nomme) {
-          verifie = fonctions.verifient.has(nomme);
-          illisible = !verifie && !fonctions.connues.has(nomme);
-        } else if (!verifie && FONCTIONS_JS.has(gestionnaire?.type)) {
-          const appelees = [];
-          walk.simple(gestionnaire, { CallExpression(c) { if (c.callee.type === 'Identifier') appelees.push(c.callee.name); } });
-          verifie = appelees.some((appelee) => fonctions.verifient.has(appelee));
-        } else if (!verifie) {
-          illisible = true;
-        }
-        if (verifie) return;
-
-        constats.push(constat({
-          regle: 'C-PM-01', axe: 'C', severite: 'majeur', confiance: illisible ? 'a_verifier' : 'probable',
-          titre: "Écoute de messages inter-fenêtres sans vérification de l'origine",
-          fichier: unite.chemin, ligne: ligneDe(n),
-          constat: illisible
-            ? "Un gestionnaire `message` est installé, mais son code n'a pas pu être lu (il est passé par une expression que l'analyse ne suit pas) : rien n'établit qu'il teste `event.origin`."
-            : "Un gestionnaire `message` est installé sans que `event.origin` ne soit testé dans son corps.",
-          impact: "N'importe quelle page capable d'obtenir une référence vers la fenêtre du widget peut lui envoyer un message forgé. Si ce message pilote une écriture dans le document, un site tiers peut agir sur les données de l'agent.",
-          remediation: "Comparer `event.origin` à l'origine attendue de l'instance Grist avant tout traitement, et ignorer le message sinon.",
-          referentiels: ['CWE-346', 'OWASP — HTML5 Security Cheat Sheet'],
-        }));
+        if (!/addEventListener$/.test(nomPointe(n.callee) || '')) return;
+        if (texte(n.arguments[0]) !== 'message') return;
+        lire(n, n.arguments[1]);
       },
     });
   });
@@ -2345,14 +2370,22 @@ function estRelaisTransparent(argMessage, ancetres) {
 /** Pendant, côté émission, de C-PM-01 (qui ne couvre que l'écoute). */
 export function analyserEmissionPostMessage(ctx) {
   const constats = [];
+  const sousAlias = nomSousAlias(ctx);
+  const texte = texteDe(ctx);
+  /** L'origine de destination : le deuxième argument, ou `targetOrigin` quand c'est un objet d'options (`postMessage(m, { targetOrigin: '*' })`) ; une constante littérale se lit. */
+  const origineDe = (arg) => {
+    if (arg?.type !== 'ObjectExpression') return texte(arg);
+    const p = arg.properties.find((q) => q.type === 'Property' && !q.computed && (q.key.name ?? q.key.value) === 'targetOrigin');
+    return p ? texte(p.value) : null;
+  };
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
     walk.ancestor(ast, {
       CallExpression(n, _state, ancetres) {
-        const nom = nomPointe(n.callee) || '';
+        const nom = sousAlias(n.callee) || '';
         if (!/(^|\.)postMessage$/.test(nom)) return;
         if (n.arguments.length < 2) return; // pas de targetOrigin renseigné : rien à évaluer ici
-        if (chaineLitterale(n.arguments[1]) !== '*') return;
+        if (origineDe(n.arguments[1]) !== '*') return;
         if (estRelaisTransparent(n.arguments[0], ancetres)) return;
 
         constats.push(constat({
