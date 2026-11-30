@@ -2219,24 +2219,99 @@ export function analyserStockage(ctx) {
   return constats;
 }
 
+/** Les mots qui disent qu'une valeur est secrète, à l'endroit où le widget l'écrit. */
+const MOT_DE_SECURITE = /\b(token|jeton|secret|key|cle|clé|password|mot_?de_?passe|nonce|salt|uuid|session|csrf|id_unique)\b/i;
+/** Les mots, sans équivoque, dont le nom d'une fonction dit qu'elle fabrique un secret : `generateToken`, `nouveauJeton`, `make_nonce`. Ni `key` ni `session` (`cacheKey`, `sessionStorage`). */
+const MOT_DU_NOM_DE_FONCTION = /\b(token|jeton|secret|password|nonce|csrf)\b/i;
+
+/** Le nom qui reçoit la valeur d'un appel : la variable qu'il déclare, le côté gauche de l'affectation, la clé de la propriété ; '' sans cible. Non la fonction entière autour : un appel répété trente fois ne se lit pas par tout ce que sa fonction dit ailleurs. */
+function cibleDeLaValeur(ancetres, unite) {
+  for (let i = ancetres.length - 2; i >= 0; i--) {
+    const a = ancetres[i];
+    // `localStorage.setItem('token', valeur)`, `entetes.set('X-CSRF', valeur)` : la clé écrite en premier argument nomme ce que reçoit la valeur
+    if (a.type === 'CallExpression' && a.arguments.length > 1 && a.arguments[0] !== ancetres[i + 1] && a.arguments.includes(ancetres[i + 1])) {
+      return /(?:^|\.)(?:setItem|set|append|setRequestHeader|setHeader)$/.test(nomPointe(a.callee) || '') ? chaineLitterale(a.arguments[0]) ?? '' : '';
+    }
+    if (a.type === 'VariableDeclarator') return extraireSource(unite.source, a.id);
+    if (a.type === 'AssignmentExpression') return extraireSource(unite.source, a.left);
+    if (a.type === 'Property' || a.type === 'PropertyDefinition') return a.computed ? '' : extraireSource(unite.source, a.key);
+    if (/Statement$|Declaration$|^Program$|Function/.test(a.type)) return '';
+  }
+  return '';
+}
+
+/** `generateToken` se lit « generate Token », `make_nonce` « make nonce » : les mots d'un nom en casse mixte ou à tirets bas. */
+const enMots = (texte) => texte.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_$-]+/g, ' ');
+
+const cleDuNoeud = (unite, n) => `${unite.chemin}|${unite.inline ? unite.debut : ''}|${n.start}`;
+
+/**
+ * Les fonctions du widget, écrites une fois sous un nom qu'il ne lie nulle part ailleurs, dont un `return` rend une expression qui contient un tirage de `Math.random()`
+ * (`function nouvelId() { return 'x' + Math.random().toString(36).slice(2); }`) : `{ appels: les tirages rendus, sensible: le nom dit un secret }`. Sans entrer dans les
+ * fonctions qu'elles contiennent, que leur appel n'exécute pas ; une valeur gardée dans une variable avant d'être rendue n'est pas suivie.
+ */
+function fonctionsQuiRendentUnTirage(ctx, sousAlias) {
+  const trouvees = new Map();
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk, unite }) => {
+    if (!ast) return;
+    const lire = (nom, f) => {
+      const tirages = [];
+      const chercher = (expression) => {
+        if (!expression) return;
+        walk.recursive(expression, null, {
+          FunctionDeclaration() {}, FunctionExpression() {}, ArrowFunctionExpression() {},
+          CallExpression(c, st, suite) {
+            if ((sousAlias(c.callee) || '') === 'Math.random') tirages.push(cleDuNoeud(unite, c));
+            walk.base.CallExpression(c, st, suite);
+          },
+        });
+      };
+      if (f.body.type !== 'BlockStatement') chercher(f.body);
+      else walk.recursive(f.body, null, { FunctionDeclaration() {}, FunctionExpression() {}, ArrowFunctionExpression() {}, ReturnStatement(r) { chercher(r.argument); } });
+      if (tirages.length) trouvees.set(nom, [...(trouvees.get(nom) ?? []), { tirages, sensible: MOT_DU_NOM_DE_FONCTION.test(enMots(nom)) }]);
+      else trouvees.set(nom, [...(trouvees.get(nom) ?? []), null]);
+    };
+    walk.simple(ast, {
+      FunctionDeclaration(n) { if (n.id) lire(n.id.name, n); },
+      VariableDeclarator(n) { if (n.id.type === 'Identifier' && (n.init?.type === 'FunctionExpression' || n.init?.type === 'ArrowFunctionExpression')) lire(n.id.name, n.init); },
+    });
+  });
+  const uniques = new Map();
+  for (const [nom, liste] of trouvees) if (liste.length === 1 && liste[0] && declarationsDe(ctx, nom) === 1) uniques.set(nom, liste[0]);
+  return uniques;
+}
+
 /** Aléa non cryptographique utilisé pour ce qui ressemble à un identifiant de sécurité. */
 export function analyserAlea(ctx) {
   const constats = [];
   const sousAlias = nomSousAlias(ctx);
+  const rendus = fonctionsQuiRendentUnTirage(ctx, sousAlias);
+  const tiragesDUnSecret = new Set([...rendus.values()].filter((f) => f.sensible).flatMap((f) => f.tirages));
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite, }) => {
     if (!ast) return;
     walk.ancestor(ast, {
       CallExpression(n, _state, ancetres) {
-        if ((sousAlias(n.callee) || '') !== 'Math.random') return;
+        const direct = (sousAlias(n.callee) || '') === 'Math.random';
+        // Un appel de fonction du widget qui rend un tirage se lit comme le tirage, à l'endroit où le widget s'en sert.
+        const par = !direct && n.callee.type === 'Identifier' && rendus.has(n.callee.name) ? n.callee.name : null;
+        if (!direct && !par) return;
         // On ne signale que si le résultat alimente quelque chose de sensible :
         // un Math.random() pour une couleur ou une animation n'est pas un défaut.
-        const contexte = ancetres.slice(-6).map((a) => extraireSource(unite.source, a)).join(' ');
-        if (!/\b(token|jeton|secret|key|cle|clé|password|mot_?de_?passe|nonce|salt|uuid|session|csrf|id_unique)\b/i.test(contexte)) return;
+        const cible = cibleDeLaValeur(ancetres, unite);
+        const contexte = par ? cible : ancetres.slice(-6).map((a) => extraireSource(unite.source, a)).join(' ');
+        const nomme = direct && tiragesDUnSecret.has(cleDuNoeud(unite, n));
+        // `const sessionToken = …` : les mots sans équivoque se lisent aussi dans le nom, en casse mixte, qui reçoit la valeur ; ni `key` ni `session` (`cacheKey`)
+        const secret = MOT_DE_SECURITE.test(contexte) || MOT_DU_NOM_DE_FONCTION.test(enMots(cible));
+        if (!nomme && !secret) return;
         constats.push(constat({
           regle: 'C-CRYPTO-01', axe: 'C', severite: 'majeur', confiance: 'probable',
           titre: 'Math.random() employé pour générer une valeur à usage de sécurité',
           fichier: unite.chemin, ligne: ligneDe(n),
-          constat: "`Math.random()` alimente une variable dont le nom évoque un jeton, une clé ou un identifiant de session.",
+          constat: par
+            ? `\`${par}()\` rend un tirage de \`Math.random()\`, et sa valeur alimente une variable dont le nom évoque un jeton, une clé ou un identifiant de session.`
+            : nomme && !secret
+              ? "`Math.random()` est rendu par une fonction dont le nom dit qu'elle fabrique un jeton ou un secret."
+              : "`Math.random()` alimente une variable dont le nom évoque un jeton, une clé ou un identifiant de session.",
           impact: "`Math.random()` est prévisible : sa graine est déductible à partir de quelques tirages. Une valeur de sécurité qui en découle est devinable.",
           remediation: 'Utiliser `crypto.getRandomValues()` ou `crypto.randomUUID()`.',
           referentiels: ['CWE-338', 'ANSSI — Guide de sélection d\'algorithmes cryptographiques'],
