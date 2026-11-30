@@ -27,11 +27,25 @@ const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
  * `window.fetch.bind(window)` (donne `fetch`), `navigator.clipboard`, `window` ; null sinon.
  */
 function cheminDesigne(n) {
-  if (n?.type === 'CallExpression' && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'bind') return cheminDesigne(n.callee.object);
+  return cheminNormalise(cheminBrut(n), null);
+}
+
+/** Le nom pointé d'une expression telle qu'elle est écrite (`w.fetch`, `window.fetch.bind(window)` donne `window.fetch`), sans appel ni accès calculé ; null sinon. */
+function cheminBrut(n) {
+  if (n?.type === 'CallExpression' && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'bind') return cheminBrut(n.callee.object);
   if (n?.type !== 'Identifier' && n?.type !== 'MemberExpression') return null;
   const nom = nomPointe(n);
   if (!nom || nom.includes('()') || nom.includes('[]') || nom.startsWith('this')) return null;
-  const chemin = nom.replace(GLOBALES_DE_TETE, '');
+  return nom;
+}
+
+/** Le chemin d'API d'un nom pointé : `window.fetch` donne `fetch`, `w.fetch` donne `fetch` quand `w` est un alias connu de `window` ; null si la tête n'est pas une API suivie. */
+function cheminNormalise(nom, alias) {
+  if (!nom) return null;
+  const i = nom.indexOf('.');
+  const tete = i < 0 ? nom : nom.slice(0, i);
+  const resolu = !TETES.has(tete) && alias?.has(tete) ? alias.get(tete) + (i < 0 ? '' : nom.slice(i)) : nom;
+  const chemin = resolu.replace(GLOBALES_DE_TETE, '');
   return TETES.has(chemin.split('.')[0]) ? chemin : null;
 }
 
@@ -79,6 +93,7 @@ function nomsDeLaSurface(ctx) {
     compter(sites.get(nom), chemin);
   };
 
+  let enChaine = [];              // `const f = w.fetch` : la tête (`w`) n'est pas une API, mais peut être un alias qu'un autre endroit établit
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
     const sansValeur = [];        // `let f;` : une déclaration qui ne donne rien au nom
     const enBoucle = new Set();   // `for (const x of …)` : la boucle lui donne une valeur
@@ -89,7 +104,11 @@ function nomsDeLaSurface(ctx) {
       const texte = motif.type === 'Identifier' ? chaineLitterale(valeur) : null;
       if (texte !== null) return lier(motif.name, `=${texte}`);
       const chemin = cheminDesigne(valeur);
-      if (!chemin) return;
+      if (!chemin) {
+        const brut = cheminBrut(valeur);
+        if (brut) enChaine.push({ motif, brut });
+        return;
+      }
       if (motif.type === 'Identifier') lier(motif.name, chemin);
       else liaisonsDeMotif(motif, chemin, lier);
     };
@@ -113,17 +132,38 @@ function nomsDeLaSurface(ctx) {
     for (const d of sansValeur) if (!enBoucle.has(d)) compter(liaisons, d.id.name, -1);
   });
 
-  const alias = new Map();
-  const elements = new Map();
-  const textes = new Map();
-  for (const [nom, chemins] of sites) {
-    const total = [...chemins.values()].reduce((a, b) => a + b, 0);
-    if (chemins.size !== 1 || total !== liaisons.get(nom)) continue;
-    const [chemin] = chemins.keys();
-    if (chemin.startsWith('#')) elements.set(nom, chemin.slice(1));
-    else if (chemin.startsWith('=')) textes.set(nom, chemin.slice(1));
-    else alias.set(nom, chemin);
+  // Un nom est de son espèce si chaque endroit qui le lie le lie à la même chose : à partir de là seulement, il sert de tête à un autre nom (`const w = window; const f = w.fetch`).
+  const resumer = () => {
+    const alias = new Map();
+    const elements = new Map();
+    const textes = new Map();
+    for (const [nom, chemins] of sites) {
+      const total = [...chemins.values()].reduce((a, b) => a + b, 0);
+      if (chemins.size !== 1 || total !== liaisons.get(nom)) continue;
+      const [chemin] = chemins.keys();
+      if (chemin.startsWith('#')) elements.set(nom, chemin.slice(1));
+      else if (chemin.startsWith('=')) textes.set(nom, chemin.slice(1));
+      else alias.set(nom, chemin);
+    }
+    return { alias, elements, textes };
+  };
+  // Les chaînes se résolvent de tête en queue, au plus une fois chacune ; sans tête établie, un nom reste un nom du widget, que les règles ne lisent pas comme une API.
+  // Seules comptent celles dont la tête est un nom que le code lie à une API (ou une autre chaîne) : `const x = objet.propriete` n'entre pas dans la boucle.
+  const tetesPossibles = new Set([...sites.keys(), ...enChaine.filter((l) => l.motif.type === 'Identifier').map((l) => l.motif.name)]);
+  enChaine = enChaine.filter((l) => tetesPossibles.has(l.brut.split('.')[0]));
+  for (let tour = 0; tour < 8 && enChaine.length; tour++) {
+    const { alias } = resumer();
+    const restantes = [];
+    for (const lien of enChaine) {
+      const chemin = cheminNormalise(lien.brut, alias);
+      if (!chemin) restantes.push(lien);
+      else if (lien.motif.type === 'Identifier') lier(lien.motif.name, chemin);
+      else liaisonsDeMotif(lien.motif, chemin, lier);
+    }
+    if (restantes.length === enChaine.length) break;
+    enChaine = restantes;
   }
+  const { alias, elements, textes } = resumer();
   const resultat = { nombre: ctx.fichiers.length, alias, elements, textes, liaisons, affectations };
   memos.set(ctx, resultat);
   return resultat;
