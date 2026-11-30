@@ -443,7 +443,7 @@ test('un secret d\'un littéral que le code exécute (eval, Function) n\'est com
 
 test('un fichier de verrous de paquets n\'est pas lu', async () => {
   const cle = SECRETS[0].valeur;
-  const a = await auditer({ 'package-lock.json': `{ "a": "${cle}" }\n`, 'yarn.lock': `${cle}\n`, 'pnpm-lock.yaml': `${cle}\n`, 'sous/package-lock.json': `${cle}\n` });
+  const a = await auditer({ 'package-lock.json': `{ "a": "${cle}" }\n`, 'yarn.lock': `${cle}\n`, 'pnpm-lock.yaml': `${cle}\n`, 'sous/package-lock.json': `${cle}\n`, 'npm-shrinkwrap.json': `{ "a": "${cle}" }\n`, 'bun.lock': `${cle}\n`, 'bun.lockb': `${cle}\n` });
   assert.deepEqual(C_SECRET(a), []);
 });
 
@@ -1169,8 +1169,8 @@ test('un identifiant de plusieurs centaines de caractères n\'est pas recopié d
 
 test('seul un fichier de verrous de paquets dont le nom est exactement celui d\'un verrou n\'est pas lu', async () => {
   const pat = SECRETS[1].valeur;
-  const a = await auditer({ 'package-lock.json.bak': `${pat}\n`, 'yarn.lock.old': `${pat}\n`, 'mon-package-lock.json': `${pat}\n`, 'pnpm-lock.yaml.txt': `${pat}\n` });
-  assert.deepEqual(C_SECRET(a).map((c) => c.fichier).sort(), ['mon-package-lock.json', 'package-lock.json.bak', 'pnpm-lock.yaml.txt', 'yarn.lock.old']);
+  const a = await auditer({ 'package-lock.json.bak': `${pat}\n`, 'yarn.lock.old': `${pat}\n`, 'mon-package-lock.json': `${pat}\n`, 'pnpm-lock.yaml.txt': `${pat}\n`, 'npm-shrinkwrap.json.bak': `${pat}\n`, 'bun.lockfile': `${pat}\n` });
+  assert.deepEqual(C_SECRET(a).map((c) => c.fichier).sort(), ['bun.lockfile', 'mon-package-lock.json', 'npm-shrinkwrap.json.bak', 'package-lock.json.bak', 'pnpm-lock.yaml.txt', 'yarn.lock.old']);
 });
 
 test('les référentiels que cite un constat suivent sa nature : un secret en cite trois, une clé publique un seul', async () => {

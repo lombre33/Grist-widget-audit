@@ -56,6 +56,8 @@ const SORTIES_DU_BINAIRE = ['tests/masque-des-secrets-cli.test.mjs'];
 /** Une chaîne qui s'étend sur plusieurs lignes, ou qui n'est unique qu'avec sa voisine : `[fichier, chaîne d'origine, chaîne mutée, libellé]`. */
 const brut = (ancien, nouveau, libelle) => [S, ancien, nouveau, libelle];
 const dans = (motif, de, par, libelle, sans) => dansLigne(S, motif, de, par, libelle, sans);
+/** Le motif des fichiers de verrouillage que les règles de lecture du texte laissent de côté (`VERROU_A_TOUT_NIVEAU`, lu par `c-secrets.js`). */
+const verrou = (de, par, libelle) => dansLigne('src/moteur/verrous.js', 'export const VERROU_A_TOUT_NIVEAU =', de, par, libelle);
 /** Le fichier qui fait de chaque constat un texte masqué (`constat()`, `preuveMasquee`). */
 const M = 'src/moteur/modele.js';
 const modele = (motif, de, par, libelle) => dansLigne(M, motif, de, par, libelle);
@@ -481,11 +483,13 @@ const MUTANTS = [
   dans('const MOTIF_DE_SECRET = /', '/i;', '/;', 'mots à chercher : une majuscule n\'est pas une lettre'),
   dans('const MOTIF_DE_SECRET_GLOBAL =', "'gi'", "'g'", 'mots à chercher : une majuscule n\'est pas une lettre (configuration)'),
   dans('const MOTIF_DE_SECRET_GLOBAL =', "'gi'", "'i'", 'mots à chercher : un seul mot de secret par fichier de configuration'),
-  dans('const VERROUS =', 'package-lock\\.json', 'package-lock\\.jsonx', 'verrous : package-lock.json est lu'),
-  dans('const VERROUS =', 'yarn\\.lock', 'yarn\\.lockx', 'verrous : yarn.lock est lu'),
-  dans('const VERROUS =', 'pnpm-lock\\.yaml', 'pnpm-lock\\.yamlx', 'verrous : pnpm-lock.yaml est lu'),
-  dans('const VERROUS =', '(^|\\/)', '(^)', 'verrous : un verrou d\'un sous-dossier est lu'),
-  dans('const VERROUS =', ')$/;', ')/;', 'verrous : un fichier dont le nom commence comme un verrou n\'est pas lu'),
+  verrou('package-lock\\.json', 'package-lock\\.jsonx', 'verrous : package-lock.json est lu'),
+  verrou('npm-shrinkwrap\\.json', 'npm-shrinkwrap\\.jsonx', 'verrous : npm-shrinkwrap.json est lu'),
+  verrou('yarn\\.lock', 'yarn\\.lockx', 'verrous : yarn.lock est lu'),
+  verrou('pnpm-lock\\.yaml', 'pnpm-lock\\.yamlx', 'verrous : pnpm-lock.yaml est lu'),
+  verrou('bun\\.lockb?', 'bun\\.lockx?', 'verrous : bun.lock et bun.lockb sont lus'),
+  verrou('(^|\\/)', '(^)', 'verrous : un verrou d\'un sous-dossier est lu'),
+  verrou(')$/;', ')/;', 'verrous : un fichier dont le nom commence comme un verrou n\'est pas lu'),
   ...['.json', '.yml', '.yaml', '.ini', '.properties', '.toml', '.env'].map((e) => dans('const EXTENSIONS_DE_CONFIGURATION =', `'${e}'`, `'${e}x'`, `configuration : ${e} n'est plus un fichier de configuration`)),
   dans('const nom = f.chemin.split', '.toLowerCase()', '', 'configuration : .ENV n\'est pas un fichier de configuration'),
   dans('const nom = f.chemin.split', "f.chemin.split('/').pop()", 'f.chemin', 'configuration : le nom du fichier est son chemin'),
