@@ -558,7 +558,13 @@ télécharge ou exécute du texte : `curl`, `| sh`, `node -e`, une adresse, Powe
 les dépendances du verrou marquées `hasInstallScript` sont dites en information ; un
 paquet téléchargé en `http://` est un majeur, hors de registry.npmjs.org (autre
 registre, dépôt git) un mineur, et un paquet du registre sans `integrity` un mineur.
-Rien n'est bloquant. Seul le `package-lock.json` de la racine est lu (versions 1 à 3).
+Rien n'est bloquant. Le verrou de la racine est lu : `package-lock.json` (versions 1 à 3) ou
+`npm-shrinkwrap.json` ; à défaut, `yarn.lock` (classique et Berry), `pnpm-lock.yaml` ou `bun.lock`,
+pour les adresses et les empreintes (le registre par défaut n'a pas d'adresse dans Berry, pnpm
+ni Bun : l'absence d'adresse ou d'empreinte n'y est pas un défaut) et pour les paquets malveillants
+qu'OSV.dev connaît. `hasInstallScript`, les paquets dépréciés et `npm audit` restent au verrou npm ;
+`bun.lockb`, binaire, n'est pas lu. Une entrée qui n'est pas sûrement un paquet du registre (alias,
+dossier local, espace de travail) n'est pas lue.
 
 ## Axe F — Conformité, souveraineté, accessibilité, sobriété
 

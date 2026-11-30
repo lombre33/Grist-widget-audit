@@ -93,7 +93,7 @@ export function constatsOsv(paquets, lus) {
     const avis = lus.get(cleDe(p.nom, p.version));
     if (!avis) continue;
     const libelle = `${court(p.nom)}@${court(p.version)}`;
-    const ou = p.origine === 'distante' ? `chargé depuis ${court(p.hote)}` : p.origine === 'embarquee' ? `embarqué dans le dépôt, ${court(p.fichier)}` : 'verrouillé dans package-lock.json';
+    const ou = p.origine === 'distante' ? `chargé depuis ${court(p.hote)}` : p.origine === 'embarquee' ? `embarqué dans le dépôt, ${court(p.fichier)}` : `verrouillé dans ${court(p.fichier ?? 'package-lock.json')}`;
     const preuve = (liste) => ({ source: 'osv.dev', nom: court(p.nom), version: court(p.version), origine: p.origine, avis: liste.slice(0, 10).map((a) => ({ id: a.id, gravite: a.gravite, resume: a.resume, lien: lienOsv(a.id) })), total: liste.length });
 
     const malveillants = avis.filter((a) => a.malveillant);

@@ -21,6 +21,10 @@ import { interrogerOsv, constatsOsv, cleDe, MAX_PAQUETS as MAX_OSV } from './e-o
 import { REGISTRE_NPM } from './npm-isole.js';
 import { identifierLesEmbarquees, constatsIdentiques } from './e-identique.js';
 import { VERROU_NPM } from '../moteur/verrous.js';
+import { lireUnVerrou } from '../moteur/verrous-lus.js';
+
+/** Les registres dont un verrou écrit l'adresse sans que le paquet cesse d'être le paquet public. */
+const REGISTRES_PUBLICS = [REGISTRE_NPM, 'https://registry.yarnpkg.com/'];
 
 /** Bornes d'un rapport lisible et d'un verrou hostile : un nom ou une version est coupé, les listes sont bornées (le total exact est gardé). */
 const LONGUEUR_MAX = 100;
@@ -118,11 +122,14 @@ export async function bilanDependances(ctx, constatsE, options = {}, lire = inte
 
   const verrou = lireVerrou(ctx);
   const audit = etatDeLAudit(constatsE);
+  // Sans verrou npm, le verrou de Yarn, pnpm ou Bun dit la version d'une dépendance (quand une seule est verrouillée) et les paquets que l'on demande à OSV.dev.
+  const autre = ctx.fichiers.some((f) => VERROU_NPM.test(f.chemin)) ? null : lireUnVerrou(ctx);
+  const versionsDe = (nom) => [...new Set((autre?.paquets ?? []).filter((p) => p.nom === nom).map((p) => p.version))];
   const depreciees = verrou.paquets ? deprecies(verrou.paquets) : null;
   const avis = new Map(constatsE.filter((c) => c.regle === 'E-VULN-01' && c.preuve?.nom).map((c) => [c.preuve.nom, c.preuve.avis?.severity]));
 
   const nomsDepreciees = new Set((depreciees ?? []).map((d) => d.nom));
-  const versionVerrouillee = (nom) => court(verrou.paquets?.[`node_modules/${nom}`]?.version) || null;
+  const versionVerrouillee = (nom) => court(verrou.paquets?.[`node_modules/${nom}`]?.version) || (versionsDe(nom).length === 1 ? court(versionsDe(nom)[0]) : null) || null;
   const surete = (nom) => (audit === 'avis' ? (avis.has(nom) ? { etat: 'avis', gravite: avis.get(nom) ?? null } : { etat: 'aucun-avis' }) : audit === 'aucun-avis' ? { etat: 'aucun-avis' } : { etat: 'non-mesuree', raison: audit });
   const nonMesuree = (raison) => ({ etat: 'non-mesuree', raison });
   const interrogees = new Set(aInterroger);
@@ -203,6 +210,13 @@ export async function bilanDependances(ctx, constatsE, options = {}, lire = inte
     const nom = typeof p.name === 'string' ? p.name : chemin.slice(i + 'node_modules/'.length);
     if (!estDuRegistre(nom, p.version ?? '*') || !estVersionExacte(p.version) || pourOsv.size >= MAX_OSV) continue;
     if (!pourOsv.has(cleDe(nom, p.version))) pourOsv.set(cleDe(nom, p.version), { nom, version: p.version, origine: 'verrou' });
+  }
+  for (const p of autre?.paquets ?? []) {
+    if (pourOsv.size >= MAX_OSV) break;
+    // Une adresse que le verrou écrit hors du registre public (git, archive, autre registre) : le nom et la version ne désignent pas le paquet public. Sans adresse, le registre par défaut.
+    if (p.resolved !== undefined && !REGISTRES_PUBLICS.some((r) => String(p.resolved).startsWith(r))) continue;
+    if (!estDuRegistre(p.nom, p.version) || !estVersionExacte(p.version)) continue;
+    if (!pourOsv.has(cleDe(p.nom, p.version))) pourOsv.set(cleDe(p.nom, p.version), { nom: p.nom, version: p.version, origine: 'verrou', fichier: autre.fichier, ligne: p.ligne });
   }
   const embarqueesOsv = reconnues.filter((r) => estVersionExacte(r.version)).map((r) => ({ nom: r.nom, version: r.version, origine: 'embarquee', fichier: r.fichier }));
   const questions = [...pourOsv.values(), ...embarqueesOsv];

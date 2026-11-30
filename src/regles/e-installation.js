@@ -12,11 +12,13 @@
  *    `npm install --ignore-scripts` ne les lance pas.
  *  - E-VERROU-01 : un paquet du verrou est téléchargé par `http://` (sans TLS : majeur), ou depuis une adresse hors du registre officiel, dont un dépôt git (mineur).
  *  - E-VERROU-02 : un paquet téléchargé du registre n'a pas d'empreinte (`integrity`). Mineur : le contenu installé n'est pas contrôlé.
- * Seul le `package-lock.json` de la racine est lu (versions 1 à 3) : ni `yarn.lock` ni `pnpm-lock.yaml`.
+ * Le verrou de la racine est lu : `package-lock.json` (versions 1 à 3), sinon `yarn.lock`, `pnpm-lock.yaml` ou `bun.lock` (`moteur/verrous-lus.js`) pour E-VERROU-01 et
+ * E-VERROU-02. E-INSTALL-02 reste au seul `package-lock.json`, qui est le seul à dire `hasInstallScript` ; `bun.lockb`, binaire, n'est pas lu.
  */
 import { constat } from '../moteur/modele.js';
 import { citer } from '../moteur/texte-du-widget.js';
 import { VERROU_NPM } from '../moteur/verrous.js';
+import { lireUnVerrou } from '../moteur/verrous-lus.js';
 
 const SCRIPTS_D_INSTALLATION = ['preinstall', 'install', 'postinstall'];
 const LONGUEUR_DE_COMMANDE = 200;
@@ -90,11 +92,17 @@ export function analyserInstallation(ctx) {
     }));
   }
 
-  const verrou = ctx.fichiers.find((f) => VERROU_NPM.test(f.chemin) && typeof f.contenu === 'string');
+  let verrou = ctx.fichiers.find((f) => VERROU_NPM.test(f.chemin) && typeof f.contenu === 'string');
   let json = null;
   if (verrou) { try { json = JSON.parse(verrou.contenu); } catch { json = null; } }
-  if (!json) return constats;
-  const paquets = paquetsDuVerrou(json);
+  let paquets;
+  let autre = null;    // le verrou de Yarn, pnpm ou Bun, quand le dépôt n'a pas de verrou npm lisible
+  if (json) paquets = paquetsDuVerrou(json);
+  else if (!verrou && (autre = lireUnVerrou(ctx))) { verrou = { chemin: autre.fichier }; paquets = autre.paquets.map((p) => ({ ...p, chemin: p.nom, hasInstallScript: false })); }
+  else return constats;
+  const ligneDuPaquet = (p) => (autre ? p.ligne : ligneDe(verrou, `"${p.chemin}"`)) ?? undefined;
+  const regenerer = !autre ? "Régénérer le fichier de verrouillage (`npm install --package-lock-only`) depuis un poste qui atteint le registre officiel."
+    : { yarn: 'Régénérer le fichier de verrouillage (`yarn install`) depuis un poste qui atteint le registre officiel.', pnpm: 'Régénérer le fichier de verrouillage (`pnpm install --lockfile-only`) depuis un poste qui atteint le registre officiel.', bun: 'Régénérer le fichier de verrouillage (`bun install`) depuis un poste qui atteint le registre officiel.' }[autre.format];
 
   const avecScript = paquets.filter((p) => p.hasInstallScript);
   if (avecScript.length) {
@@ -125,7 +133,7 @@ export function analyserInstallation(ctx) {
     constats.push(constat({
       regle: 'E-VERROU-01', axe: 'E', severite: http ? 'majeur' : 'mineur', confiance: 'certain',
       titre: http ? `${noms.length} paquet(s) téléchargés sans TLS` : `${noms.length} paquet(s) téléchargés hors du registre officiel`,
-      fichier: verrou.chemin, ligne: ligneDe(verrou, `"${liste[0].chemin}"`) ?? undefined,
+      fichier: verrou.chemin, ligne: ligneDuPaquet(liste[0]),
       constat: http
         ? `Le fichier de verrouillage donne une adresse \`http://\` pour : ${dits(noms)}.`
         : `Le fichier de verrouillage donne une adresse hors de registry.npmjs.org (un autre registre, une archive, un dépôt git) pour : ${dits(noms)}.`,
@@ -142,10 +150,10 @@ export function analyserInstallation(ctx) {
     constats.push(constat({
       regle: 'E-VERROU-02', axe: 'E', severite: 'mineur', confiance: 'certain',
       titre: `${noms.length} paquet(s) du registre sans empreinte d'intégrité`,
-      fichier: verrou.chemin, ligne: ligneDe(verrou, `"${sansEmpreinte[0].chemin}"`) ?? undefined,
+      fichier: verrou.chemin, ligne: ligneDuPaquet(sansEmpreinte[0]),
       constat: `Le fichier de verrouillage n'a pas d'\`integrity\` pour : ${dits(noms)}.`,
       impact: "Sans empreinte, npm n'a rien pour vérifier que le contenu téléchargé est celui qui a été verrouillé : un paquet modifié à la source serait installé sans contrôle.",
-      remediation: "Régénérer le fichier de verrouillage (`npm install --package-lock-only`) depuis un poste qui atteint le registre officiel.",
+      remediation: regenerer,
       referentiels: ['OWASP — Supply Chain', 'CWE-494'],
       preuve: { total: noms.length, noms: noms.slice(0, MAX_NOMS_EN_PREUVE) },
     }));

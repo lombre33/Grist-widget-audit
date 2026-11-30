@@ -280,7 +280,9 @@ export async function analyserPaquetNpm(ctx, options = {}) {
         titre: "Recherche de vulnérabilités connues non aboutie",
         constat: `\`npm audit\` n'a pas pu s'exécuter : ${r.erreur}`,
         impact: "Aucune conclusion ne peut être tirée sur les vulnérabilités publiées des dépendances. L'absence de constat dans cet axe ne vaut pas absence de vulnérabilité.",
-        remediation: 'Relancer `npm audit` depuis un poste disposant d\'un accès au registre npm.',
+        remediation: r.autreVerrou
+          ? `Lancer l'audit de l'outil qui a écrit ${r.autreVerrou} (\`yarn npm audit\`, \`pnpm audit\`, \`bun audit\`), ou verser un \`package-lock.json\` (\`npm install --package-lock-only\`) que \`npm audit\` lit.`
+          : 'Relancer `npm audit` depuis un poste disposant d\'un accès au registre npm.',
         // Un dépôt avec des dépendances verrouillées (`lock` vrai, sinon on
         // n'entre même pas dans ce bloc) dont on ne peut pas dire s'il a des
         // vulnérabilités connues est un axe E incomplet, pas un axe E propre :
@@ -343,7 +345,11 @@ export function interpreterAudit(stdout) {
 async function npmAudit(racine) {
   // npm lit `npm-shrinkwrap.json` avant `package-lock.json` : le même format, le même audit.
   const nomVerrou = ['npm-shrinkwrap.json', 'package-lock.json'].find((nom) => fs.existsSync(path.join(racine, nom)));
-  if (!nomVerrou) return { erreur: 'aucun package-lock.json' };
+  if (!nomVerrou) {
+    // Yarn, pnpm et Bun ont leur propre verrou, que `npm audit` ne lit pas : les avis ordinaires de ses paquets ne sont pas mesurés (les paquets malveillants le sont par OSV.dev, `e-bilan.js`).
+    const autre = ['yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'].find((nom) => fs.existsSync(path.join(racine, nom)));
+    return autre ? { erreur: `il ne lit que package-lock.json et npm-shrinkwrap.json, pas ${autre}`, autreVerrou: autre } : { erreur: 'aucun package-lock.json' };
+  }
   const verrou = path.join(racine, nomVerrou);
 
   const npm = creerNpmIsole();
