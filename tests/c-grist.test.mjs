@@ -80,3 +80,70 @@ test("C-GRIST-04 : les actions de structure sont lues dans l'action, pas dans le
   ];
   for (const code of donnees) assert.equal(audit(FULL + code).par('C-GRIST-04'), undefined, code);
 });
+
+test("C-GRIST : un accesseur sans paramètre qui rend grist se lit comme grist (arrow, function, constante, getTable, docApi)", () => {
+  const ECRIT = "api().docApi.applyUserActions([['AddTable', 'T', []]]);";
+  const accesseurs = [
+    `const api = () => window.grist;\napi().ready({ requiredAccess: 'full' });\n${ECRIT}`,
+    `function api() { return window.grist; }\napi().ready({ requiredAccess: 'full' });\n${ECRIT}`,
+    `const api = function () { return grist; };\napi().ready({ requiredAccess: 'full' });\n${ECRIT}`,
+    `const api = () => { return globalThis.grist; };\napi().ready({ requiredAccess: 'full' });\n${ECRIT}`,
+    `const api = () => grist;\nconst alias = api;\nalias().ready({ requiredAccess: 'full' });\nconst lancer = async () => (await api()).docApi.applyUserActions([['AddTable', 'T', []]]);`,
+    `const doc = () => grist.docApi;\ngrist.ready({ requiredAccess: 'full' });\ndoc().applyUserActions([['AddTable', 'T', []]]);`,
+    `const table = () => grist.getTable();\ngrist.ready({ requiredAccess: 'full' });\ntable().update({});`,
+  ];
+  for (const code of accesseurs) {
+    const { par, ctx } = audit(code);
+    assert.equal(ctx.usagesGrist.opaque, false, code);
+    assert.equal(verdict(par('C-GRIST-03')), 'majeur/certain', code);
+    assert.equal(par('C-GRIST-01'), undefined, code);
+    assert.equal(par('C-GRIST-02'), undefined, code);
+  }
+  assert.deepEqual(audit(accesseurs[0]).ctx.usagesGrist.acces.map((a) => a.niveau), ['full']);
+  assert.ok(audit(accesseurs[0]).par('C-GRIST-04'), 'l\'action de schéma passée par api() est lue');
+  const lecture = audit("const api = () => window.grist;\napi().ready({ requiredAccess: 'read table' });").par('C-GRIST-03');
+  assert.equal(lecture, undefined, 'read table : rien à dire sur full');
+});
+
+test("C-GRIST : un accesseur qui sort de sa position d'appel rend le widget opaque ; un accesseur jamais appelé n'est pas « grist jamais appelé » caché", () => {
+  assert.equal(audit('const api = () => window.grist;\ninit(api);').par('C-GRIST-01'), undefined, "api transmis : on ne sait pas ce que l'autre en fait");
+  assert.equal(audit('const api = () => window.grist;\nuse(api());').par('C-GRIST-01'), undefined, 'api() transmis : idem');
+  assert.equal(audit('const api = () => window.grist;\napi.call(null);').par('C-GRIST-01'), undefined, 'api.call() : le suivi ne va pas plus loin, il le dit');
+  assert.equal(verdict(audit('const api = () => window.grist;\nconsole.info(1);').par('C-GRIST-01')), 'majeur/certain', 'défini mais jamais appelé : grist.ready ne l\'est pas non plus');
+});
+
+test("C-GRIST-02 : un .ready({ requiredAccess }) dont le receveur ne remonte pas à grist est dit illisible (probable), jamais « grist.ready jamais appelé »", () => {
+  const cas = [
+    "const g = pick('gri' + 'st');\ng.ready({ requiredAccess: 'full' });",
+    "const api = (x) => window.grist;\napi(1).ready({ requiredAccess: 'full' });",
+    "const api = () => { log(); return window.grist; };\napi().ready({ requiredAccess: 'full' });",
+    "class Port { constructor() { this.g = window.grist; } start() { this.g.ready({ requiredAccess: 'full' }); } }",
+    "const options = { requiredAccess: 'full' };\nport.ready(options);",
+  ];
+  for (const code of cas) {
+    const { par, ctx } = audit(code);
+    assert.equal(verdict(par('C-GRIST-02')), 'majeur/probable', code);
+    assert.equal(par('C-GRIST-01'), undefined, code);
+    assert.equal(par('C-GRIST-03'), undefined, 'aucun niveau n\'est affirmé : rien ne s\'appuie sur une lecture qui n\'a pas eu lieu');
+    assert.equal(ctx.usagesGrist.acces.length, 0, code);
+  }
+  assert.match(audit(cas[0]).par('C-GRIST-02').constat, /ne remonte pas à `grist`/);
+});
+
+test("C-GRIST-02 : un autre .ready() (sans requiredAccess) ne se prend pas pour celui de Grist", () => {
+  assert.equal(verdict(audit('emitter.ready({ timeout: 3 });').par('C-GRIST-01')), 'majeur/certain');
+  assert.equal(audit('emitter.ready({ timeout: 3 });').par('C-GRIST-02'), undefined);
+  assert.equal(verdict(audit('$(document).ready(() => init());').par('C-GRIST-01')), 'majeur/certain');
+  // Un appel lu et un appel non relié : le niveau lu reste affirmé, le non relié ne le contredit pas en silence.
+  const { par } = audit("grist.ready({ requiredAccess: 'read table' });\nautre.ready({ requiredAccess: 'full' });");
+  assert.equal(par('C-GRIST-02'), undefined, "un niveau est lu : pas de constat « illisible »");
+});
+
+test("C-GRIST-04 : une action de structure rangée dans une variable d'un autre fichier est localisée à l'appel, jamais à une ligne d'un fichier qui ne l'a pas", () => {
+  const long = `${"// ligne\n".repeat(30)}const lot = [['AddTable', 'T', []]];\n`;
+  const ctx = { fichiers: [fichier(long, 'actions.js'), fichier(`${FULL}grist.docApi.applyUserActions(lot);\ngrist.docApi.applyUserActions([['RemoveTable', 'U']]);`, 'port.js')] };
+  const c = analyserAccesGrist(ctx).find((x) => x.regle === 'C-GRIST-04');
+  const [venue, ecrite] = c.preuve.emplacements;
+  assert.deepEqual([venue.fichier, venue.ligne], ['port.js', 2], "l'action est dans actions.js (ligne 31) : on donne l'appel, ligne 2 de port.js");
+  assert.deepEqual([ecrite.fichier, ecrite.ligne], ['port.js', 3], "écrite dans l'appel : sa propre ligne");
+});

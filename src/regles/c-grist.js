@@ -4,7 +4,8 @@
  * Ce que le widget demande (`grist.ready({ requiredAccess })`) et ce qu'il fait
  * de l'API document (écrire, lire hors de sa table liée, changer la structure)
  * se lisent dans l'AST, en suivant l'objet `grist` à travers les variables, les
- * déstructurations, `await` et les chaînes optionnelles.
+ * déstructurations, `await`, les chaînes optionnelles et les accesseurs sans paramètre
+ * (`const api = () => window.grist`, `api().ready(…)`).
  *
  * Le suivi se fait par NOM sur tout le widget, sans portée : un nom réutilisé
  * pour autre chose peut faire voir un usage de plus, jamais en cacher un. Quand
@@ -22,6 +23,7 @@ const ECRITURES_DE_TABLE = new Set(['create', 'update', 'destroy', 'upsert']);
 const LECTURES_DE_LA_TABLE_LIEE = new Set(['docApi.fetchSelectedTable', 'docApi.fetchSelectedRecord']);
 // Actions utilisateur qui changent la structure du document, et celles qui n'écrivent que des enregistrements (de structure si la table est `_grist_*`).
 const ACTIONS_DE_SCHEMA = new Set(['AddTable', 'AddEmptyTable', 'RemoveTable', 'RenameTable', 'DuplicateTable', 'AddColumn', 'AddVisibleColumn', 'AddHiddenColumn', 'RemoveColumn', 'RenameColumn', 'ModifyColumn']);
+const FONCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
 const ACTIONS_D_ENREGISTREMENT = new Set(['AddRecord', 'BulkAddRecord', 'UpdateRecord', 'BulkUpdateRecord', 'RemoveRecord', 'BulkRemoveRecord', 'ReplaceTableData']);
 
 const nomDeCle = (p) => (p.computed || p.key.type !== 'Identifier' ? chaineLitterale(p.key) : p.key.name);
@@ -51,10 +53,24 @@ function chemin(n) {
   }
 }
 
-/** Ce qu'un chemin désigne dans l'API Grist : `grist`, `docApi`, `table`, `objet.membre` (`grist.ready`, `table.update`), ou null. */
+// Un accesseur sans paramètre (`const api = () => window.grist`) se note `fn:` + ce qu'il renvoie : l'appeler (`api()`) rend l'objet.
+const RETOUR = 'fn:';
+
+/** L'expression qu'une fonction sans paramètre renvoie quand elle ne fait que cela (`() => window.grist`, `function api() { return grist; }`), sinon null. */
+function retourDe(f) {
+  if (f.params.length) return null;
+  if (f.body.type !== 'BlockStatement') return f.body;
+  const [seule] = f.body.body;
+  return f.body.body.length === 1 && seule.type === 'ReturnStatement' ? seule.argument : null;
+}
+
+/** Ce qu'un chemin désigne dans l'API Grist : `grist`, `docApi`, `table`, `objet.membre` (`grist.ready`, `table.update`), `fn:objet` (un accesseur qui rend l'objet), ou null. */
 function resoudre(c, liaisons) {
   let desc = c && (c[0] === 'grist' ? 'grist' : liaisons.get(c[0]));
-  for (let i = 1; desc && i < c.length; i++) desc = c[i] === '()' ? (desc === 'grist.getTable' ? 'table' : null) : membre(desc, c[i]);
+  for (let i = 1; desc && i < c.length; i++) {
+    if (desc.startsWith(RETOUR)) desc = c[i] === '()' ? desc.slice(RETOUR.length) : null;
+    else desc = c[i] === '()' ? (desc === 'grist.getTable' ? 'table' : null) : membre(desc, c[i]);
+  }
   return desc ?? null;
 }
 
@@ -72,11 +88,11 @@ function motifDe(motif) {
   return { proprietes };
 }
 
-/** Ajoute à `liaisons` ce que `motif` reçoit d'un objet de l'API (`const t = grist.getTable()`). Vrai si une liaison est nouvelle. */
-function lier({ nom, proprietes }, c, liaisons) {
+/** Ajoute à `liaisons` ce que `motif` reçoit d'un objet de l'API (`const t = grist.getTable()`), ou, pour `retour`, ce que rend l'appel d'un accesseur (`const api = () => window.grist`). Vrai si une liaison est nouvelle. */
+function lier({ nom, proprietes, retour }, c, liaisons) {
   const objet = resoudre(c, liaisons);
-  if (!objet) return false;
-  const cibles = nom ? [[nom, objet]] : proprietes.filter(([cle]) => cle).map(([cle, cible]) => [cible, membre(objet, cle)]);
+  if (!objet || (objet.startsWith(RETOUR) && (retour || !nom))) return false;
+  const cibles = nom ? [[nom, retour ? RETOUR + objet : objet]] : proprietes.filter(([cle]) => cle).map(([cle, cible]) => [cible, membre(objet, cle)]);
   let nouvelle = false;
   for (const [cible, desc] of cibles) {
     if (!liaisons.has(cible)) { liaisons.set(cible, desc); nouvelle = true; }
@@ -103,9 +119,10 @@ function relever(ctx) {
     return n;
   };
   const declarer = (motif, valeur) => {
-    const c = chemin(valeur);
-    const m = c && motifDe(motif);
-    if (m) declarations.push([m, c]);
+    const m = motifDe(motif);
+    const retour = FONCTIONS.has(valeur?.type) ? retourDe(valeur) : null;
+    const c = m && chemin(retour ?? valeur);
+    if (c && (m.nom || !retour)) declarations.push([retour ? { ...m, retour: true } : m, c]);
   };
   pourChaqueUniteJs(ctx, {}, ({ ast, walk }) => {
     walk.simple(ast, {
@@ -121,6 +138,7 @@ function relever(ctx) {
         if (n.left.type === 'Identifier') compter(n.left.name);
         if (n.operator === '=') declarer(n.left, n.right);
       },
+      FunctionDeclaration(n) { if (n.id) declarer(n.id, n); },
       ImportSpecifier(n) { importes.push([n.local.name, n.imported.name ?? n.imported.value]); },
       CallExpression(n) {
         if (n.callee.type !== 'MemberExpression' || n.callee.object.type !== 'Identifier' || nomDeMembre(n.callee) !== 'push') return;
@@ -155,18 +173,21 @@ function niveauDemande(arg, suivi) {
   return niveau === null ? { illisible: true } : { niveau };
 }
 
-/** Les actions de structure d'un appel à `applyUserActions` : le tableau d'actions, ou la variable qui le porte (`const lot = […]`, `lot.push(…)`), ou une action rangée dans une variable. */
+/**
+ * Les actions de structure d'un appel à `applyUserActions` : le tableau d'actions, ou la variable qui le porte (`const lot = […]`, `lot.push(…)`), ou une action rangée dans une variable.
+ * Chacune est `{ noeud, ici }` : `ici` dit qu'elle s'écrit dans l'appel même. Une action venue d'une variable peut être d'un autre fichier : sa ligne n'est pas lisible dans celui de l'appel.
+ */
 function actionsDeSchema(noeud, suivi, profondeur = 0) {
   if (!noeud || profondeur > 3) return [];
   const suite = (n) => actionsDeSchema(n, suivi, profondeur + 1);
-  if (noeud.type === 'Identifier') return [suivi.noeud(noeud.name), ...(suivi.ajouts.get(noeud.name) ?? [])].flatMap(suite);
+  if (noeud.type === 'Identifier') return [suivi.noeud(noeud.name), ...(suivi.ajouts.get(noeud.name) ?? [])].flatMap(suite).map((a) => ({ ...a, ici: false }));
   if (noeud.type === 'SpreadElement') return suite(noeud.argument);
   if (noeud.type !== 'ArrayExpression') return [];
   const [tete, table] = noeud.elements;
   const nom = litteral(tete, suivi);
   if (nom === null) return noeud.elements.flatMap(suite);          // une liste d'actions
   const enregistrements = ACTIONS_D_ENREGISTREMENT.has(nom) && String(litteral(table, suivi)).startsWith('_grist_');
-  return ACTIONS_DE_SCHEMA.has(nom) || enregistrements ? [noeud] : [];
+  return ACTIONS_DE_SCHEMA.has(nom) || enregistrements ? [{ noeud, ici: true }] : [];
 }
 
 /** Vrai si l'objet de l'API qu'`ancetres` désigne (le dernier) est utilisé ailleurs que comme objet d'un membre, source d'une variable ou valeur ignorée. */
@@ -184,11 +205,37 @@ function echappe(ancetres) {
   }
 }
 
+/** Vrai si l'objet de l'API qu'`ancetres` désigne (le dernier) est ce qu'un accesseur lié renvoie (`const api = () => window.grist`) : ce sont ses appels qu'on lit, l'objet ne s'échappe pas. */
+function renvoiDAccesseur(ancetres, liaisons) {
+  let i = ancetres.length - 2;
+  while (i > 0 && (ancetres[i].type === 'AwaitExpression' || ancetres[i].type === 'ChainExpression')) i--;
+  const fonction = ancetres[i]?.type === 'ReturnStatement' ? ancetres[i - 2] : ancetres[i];
+  if (!FONCTIONS.has(fonction?.type) || retourDe(fonction) !== ancetres[i + 1]) return false;
+  const hote = ancetres[ancetres.indexOf(fonction) - 1];
+  const nom = fonction.type === 'FunctionDeclaration' ? fonction.id?.name
+    : hote?.type === 'VariableDeclarator' && hote.init === fonction ? hote.id.name
+      : hote?.type === 'AssignmentExpression' && hote.right === fonction && hote.left.type === 'Identifier' ? hote.left.name : null;
+  return Boolean(nom) && liaisons.get(nom)?.startsWith(RETOUR) === true;
+}
+
+/** Vrai si `arg` est (ou rend, par une constante) un objet littéral qui nomme `requiredAccess` : ce que reçoit un appel à `grist.ready`, et rien d'autre. */
+function nommeLeNiveau(arg, suivi) {
+  const options = arg?.type === 'Identifier' ? suivi.noeud(arg.name) : arg;
+  return options?.type === 'ObjectExpression' && options.properties.some((p) => p.type === 'Property' && nomDeCle(p) === 'requiredAccess');
+}
+
 function releverUsages(ctx, suivi) {
-  const usages = { ready: [], acces: [], accesIllisible: [], horsTableLiee: [], ecriture: [], ecritureSchema: [], opaque: suivi.tronque };
+  const usages = { ready: [], nonRelies: [], acces: [], accesIllisible: [], horsTableLiee: [], ecriture: [], ecritureSchema: [], opaque: suivi.tronque };
   pourChaqueUniteJs(ctx, {}, ({ unite, ast, ligneDe, walk }) => {
     const verifier = (n, _etat, ancetres) => {
-      if (OBJETS.has(origine(n, suivi.liaisons)) && echappe(ancetres)) usages.opaque = true;
+      const objet = origine(n, suivi.liaisons);
+      if (OBJETS.has(objet) && echappe(ancetres) && !renvoiDAccesseur(ancetres, suivi.liaisons)) usages.opaque = true;
+      // Un accesseur qui sert à autre chose qu'à être appelé ou rangé dans une variable (`init(api)`, `api.call()`) : ce qu'on en fait n'est plus lu.
+      else if (objet?.startsWith(RETOUR)) {
+        const parent = ancetres.at(-2);
+        const appele = parent?.type === 'CallExpression' && parent.callee === n;
+        if (!appele && (parent?.type === 'MemberExpression' || echappe(ancetres))) usages.opaque = true;
+      }
     };
     walk.ancestor(ast, {
       Identifier: verifier,
@@ -196,6 +243,10 @@ function releverUsages(ctx, suivi) {
       CallExpression(n, etat, ancetres) {
         verifier(n, etat, ancetres);
         const appel = origine(n.callee, suivi.liaisons);
+        // `x.ready({ requiredAccess })` dont `x` ne remonte pas à `grist` : le niveau est déclaré, mais pas lu.
+        if (!appel && n.callee.type === 'MemberExpression' && nomDeMembre(n.callee) === 'ready' && nommeLeNiveau(n.arguments[0], suivi)) {
+          usages.nonRelies.push({ fichier: unite.chemin, ligne: ligneDe(n), appel: null });
+        }
         if (!appel) return;
         const loc = { fichier: unite.chemin, ligne: ligneDe(n), appel };
         if (appel === 'grist.ready') {
@@ -205,7 +256,7 @@ function releverUsages(ctx, suivi) {
           if (demande.illisible) usages.accesIllisible.push(loc);
         } else if (appel === 'docApi.applyUserActions') {
           usages.ecriture.push(loc);
-          for (const action of actionsDeSchema(n.arguments[0], suivi)) usages.ecritureSchema.push({ ...loc, ligne: ligneDe(action) });
+          for (const { noeud, ici } of actionsDeSchema(n.arguments[0], suivi)) usages.ecritureSchema.push({ ...loc, ligne: ici ? ligneDe(noeud) : loc.ligne });
         } else if (appel.startsWith('table.') && ECRITURES_DE_TABLE.has(appel.slice('table.'.length))) {
           usages.ecriture.push(loc);
         } else if ((appel.startsWith('docApi.') && !LECTURES_DE_LA_TABLE_LIEE.has(appel)) || appel === 'grist.getAccessToken' || (appel === 'grist.getTable' && n.arguments.length)) {
@@ -223,7 +274,7 @@ export function analyserAccesGrist(ctx) {
   ctx.usagesGrist = usages;
   const constats = [];
 
-  if (!usages.ready.length && !usages.opaque) {
+  if (!usages.ready.length && !usages.opaque && !usages.nonRelies.length) {
     constats.push(constat({
       regle: 'C-GRIST-01', axe: 'C', severite: 'majeur', confiance: 'certain',
       titre: "Le widget n'appelle jamais grist.ready()",
@@ -234,15 +285,19 @@ export function analyserAccesGrist(ctx) {
     }));
   }
 
-  if (usages.ready.length && !usages.acces.length) {
-    const illisible = usages.accesIllisible.length > 0;
+  if ((usages.ready.length || usages.nonRelies.length) && !usages.acces.length) {
+    const nonRelie = usages.nonRelies.length > 0;
+    const illisible = usages.accesIllisible.length > 0 || nonRelie;
+    const lieu = usages.ready[0] ?? usages.nonRelies[0];
     constats.push(constat({
       regle: 'C-GRIST-02', axe: 'C', severite: 'majeur', confiance: illisible ? 'probable' : 'certain',
       titre: illisible ? "Le niveau d'accès demandé ne se lit pas dans le code" : "Le niveau d'accès demandé n'est pas déclaré explicitement",
-      fichier: usages.ready[0].fichier, ligne: usages.ready[0].ligne,
-      constat: illisible
-        ? "`grist.ready()` reçoit un `requiredAccess` que le code ne donne pas en clair (valeur calculée, venue d'ailleurs ou réécrite)."
-        : "`grist.ready()` est appelé sans propriété `requiredAccess`.",
+      fichier: lieu.fichier, ligne: lieu.ligne,
+      constat: nonRelie
+        ? "Un appel `.ready({ requiredAccess })` existe, mais l'objet qui le reçoit ne remonte pas à `grist` par un nom, une variable ou un accesseur sans paramètre : l'analyse ne lit ni le niveau demandé, ni ce que le widget en fait (écritures, structure)."
+        : illisible
+          ? "`grist.ready()` reçoit un `requiredAccess` que le code ne donne pas en clair (valeur calculée, venue d'ailleurs ou réécrite)."
+          : "`grist.ready()` est appelé sans propriété `requiredAccess`.",
       impact: illisible
         ? "Ni l'audit ni l'agent qui relit le code ne peuvent savoir quel niveau le widget demande à Grist."
         : "Le widget repose sur le niveau par défaut, qui peut changer selon la version de Grist et selon ce que l'agent a coché. Le comportement du widget devient dépendant de l'environnement.",
