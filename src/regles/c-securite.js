@@ -2786,6 +2786,10 @@ export function analyserSortiesNavigation(ctx) {
       }));
     };
 
+    // Un lien que le code crée (`const a = document.createElement('a')`) n'est qu'un lien tant que personne ne le suit ; `a.click()` le suit, sans geste de la personne.
+    const liensCrees = new Map();   // nom → les adresses que le code lui donne
+    const liensClics = new Set();   // noms sur lesquels le code appelle `.click()`
+    const lien = (nom, n, valeur) => (liensCrees.get(nom) ?? liensCrees.set(nom, []).get(nom)).push({ n, valeur });
     walk.simple(ast, {
       AssignmentExpression(n) {
         if (n.operator !== '=') return;
@@ -2797,6 +2801,7 @@ export function analyserSortiesNavigation(ctx) {
         if (propriete === 'href' && estLocation(gauche.object)) return signaler(n, 'navigation (location)', n.right);
         if (estLocation(gauche) && propriete === 'location') return signaler(n, 'navigation (location)', n.right);
         const type = balise(gauche.object);
+        if (type === 'a' && propriete === 'href' && gauche.object.type === 'Identifier') return lien(gauche.object.name, n, n.right);
         if (type && ATTRIBUT_DE_SORTIE[type] === propriete) return signaler(n, CANAL_DE_BALISE[type], n.right);
         // Une balise que le widget n'a pas créée (`querySelector('img')`) : seule une adresse qui commence par un hôte écrit et se complète à l'exécution est dite.
         if (!type && propriete === 'src' && classerSortie(n.right)?.partiel && classerSortie(n.right)?.h) return signaler(n, 'balise (src)', n.right);
@@ -2808,12 +2813,16 @@ export function analyserSortiesNavigation(ctx) {
         if (appelee.type !== 'MemberExpression' || appelee.computed) return;
         const methode = appelee.property.name;
         if ((methode === 'assign' || methode === 'replace') && estLocation(appelee.object)) return signaler(n, 'navigation (location)', n.arguments[0]);
+        if (methode === 'click' && appelee.object.type === 'Identifier' && balise(appelee.object) === 'a') liensClics.add(appelee.object.name);
         if (methode === 'setAttribute') {
           const type = balise(appelee.object);
-          if (type && ATTRIBUT_DE_SORTIE[type] === (chaineLitterale(n.arguments[0]) || '').toLowerCase()) signaler(n, CANAL_DE_BALISE[type], n.arguments[1]);
+          const attribut = (chaineLitterale(n.arguments[0]) || '').toLowerCase();
+          if (type === 'a' && attribut === 'href' && appelee.object.type === 'Identifier') return lien(appelee.object.name, n, n.arguments[1]);
+          if (type && ATTRIBUT_DE_SORTIE[type] === attribut) signaler(n, CANAL_DE_BALISE[type], n.arguments[1]);
         }
       },
     });
+    for (const [nom, adresses] of liensCrees) if (liensClics.has(nom)) for (const { n, valeur } of adresses) signaler(n, 'lien <a> suivi par le code (click)', valeur);
   });
 
   return constats;

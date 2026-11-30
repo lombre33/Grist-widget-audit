@@ -19,7 +19,7 @@ const TETES = new Set([
   'location', 'open', 'parent', 'top', 'opener',
 ]);
 /** Les balises dont le code garde un nom (`const img = new Image()`, `const f = document.createElement('form')`) : celles qui chargent ou envoient, et celles que C-EXFIL-05 lit déjà. */
-const BALISES_SUIVIES = new Set(['img', 'iframe', 'audio', 'video', 'embed', 'object', 'form', 'script', 'link']);
+const BALISES_SUIVIES = new Set(['img', 'iframe', 'audio', 'video', 'embed', 'object', 'form', 'script', 'link', 'a']);
 const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
 
 /**
