@@ -8,7 +8,7 @@
  * une fonction du widget n'est pas lu comme `fetch`. Une règle voit ainsi au plus ce qu'elle verrait si le code était écrit sans alias,
  * jamais un appel de plus que le code ne fait.
  */
-import { pourChaqueUniteJs, nomPointe } from './analyse-js.js';
+import { pourChaqueUniteJs, nomPointe, chaineLitterale } from './analyse-js.js';
 
 /** Les objets et fonctions globaux dont un alias est suivi : ceux que les règles de l'axe C regardent. */
 const TETES = new Set([
@@ -16,7 +16,10 @@ const TETES = new Set([
   'fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest',
   'navigator', 'document', 'Math', 'localStorage', 'sessionStorage', 'caches', 'indexedDB',
   'eval', 'Function', 'setTimeout', 'setInterval', 'Worker', 'SharedWorker',
+  'location', 'open',
 ]);
+/** Les balises dont le code garde un nom (`const img = new Image()`, `const f = document.createElement('form')`) : celles qui chargent ou envoient, et celles que C-EXFIL-05 lit déjà. */
+const BALISES_SUIVIES = new Set(['img', 'iframe', 'audio', 'video', 'embed', 'object', 'form', 'script', 'link']);
 const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
 
 /**
@@ -48,15 +51,24 @@ function liaisonsDeMotif(motif, base, lier) {
   }
 }
 
+/** La balise qu'une expression crée (`new Image()` est `img`, `document.createElement('form')` est `form`), si c'en est une qui se suit ; null sinon. */
+export function baliseCreee(n) {
+  if (n?.type === 'NewExpression') return nomPointe(n.callee)?.replace(GLOBALES_DE_TETE, '') === 'Image' ? 'img' : null;
+  if (n?.type !== 'CallExpression' || !/(^|\.)createElement$/.test(nomPointe(n.callee) || '')) return null;
+  const balise = (chaineLitterale(n.arguments[0]) || '').toLowerCase();
+  return BALISES_SUIVIES.has(balise) ? balise : null;
+}
+
 const memos = new WeakMap();
 
 /**
- * `Map` du nom local vers le chemin d'API (`'f' → 'fetch'`, `'cb' → 'navigator.clipboard'`, `'w' → 'window'`), pour la surface exécutée de `ctx`.
- * Recalculée quand des fichiers s'ajoutent au contexte (le code qu'un `eval` littéral matérialise).
+ * Ce que la surface exécutée de `ctx` dit des noms : `alias` (le nom local vers le chemin d'API : `'f' → 'fetch'`, `'cb' → 'navigator.clipboard'`, `'w' → 'window'`),
+ * `elements` (le nom vers la balise que le code lui a créée : `'img' → 'img'`) et `liaisons` (combien d'endroits lient ou affectent chaque nom).
+ * Recalculé quand des fichiers s'ajoutent au contexte (le code qu'un `eval` littéral matérialise).
  */
-export function aliasDesGlobales(ctx) {
+function nomsDeLaSurface(ctx) {
   const memo = memos.get(ctx);
-  if (memo && memo.nombre === ctx.fichiers.length) return memo.alias;
+  if (memo && memo.nombre === ctx.fichiers.length) return memo;
 
   const liaisons = new Map();     // nom → nombre d'endroits où il est lié ou affecté
   const sites = new Map();        // nom → chemins d'API que ces endroits lui donnent
@@ -71,6 +83,8 @@ export function aliasDesGlobales(ctx) {
     const enBoucle = new Set();   // `for (const x of …)` : la boucle lui donne une valeur
     const lierValeur = (motif, valeur) => {
       if (!valeur) return;
+      const balise = motif.type === 'Identifier' ? baliseCreee(valeur) : null;
+      if (balise) return lier(motif.name, `#${balise}`);
       const chemin = cheminDesigne(valeur);
       if (!chemin) return;
       if (motif.type === 'Identifier') lier(motif.name, chemin);
@@ -94,12 +108,32 @@ export function aliasDesGlobales(ctx) {
   });
 
   const alias = new Map();
+  const elements = new Map();
   for (const [nom, chemins] of sites) {
     const total = [...chemins.values()].reduce((a, b) => a + b, 0);
-    if (chemins.size === 1 && total === liaisons.get(nom)) alias.set(nom, [...chemins.keys()][0]);
+    if (chemins.size !== 1 || total !== liaisons.get(nom)) continue;
+    const [chemin] = chemins.keys();
+    if (chemin.startsWith('#')) elements.set(nom, chemin.slice(1));
+    else alias.set(nom, chemin);
   }
-  memos.set(ctx, { nombre: ctx.fichiers.length, alias });
-  return alias;
+  const resultat = { nombre: ctx.fichiers.length, alias, elements, liaisons };
+  memos.set(ctx, resultat);
+  return resultat;
+}
+
+/** `Map` du nom local vers le chemin d'API (`'f' → 'fetch'`). */
+export const aliasDesGlobales = (ctx) => nomsDeLaSurface(ctx).alias;
+
+/** `Map` du nom local vers la balise que le code lui a créée, quand chaque endroit qui lie ce nom lui en crée une du même type (`const img = new Image()` : `'img' → 'img'`). */
+export const elementsCrees = (ctx) => nomsDeLaSurface(ctx).elements;
+
+/**
+ * Vrai si le widget lie ou affecte ce nom quelque part (variable, paramètre, fonction, import) sans que ce soit un alias d'API suivi : le nom n'est
+ * alors plus le global que son orthographe évoque (`open(url)` dans un widget qui définit `function open`).
+ */
+export function nomLieDansLeWidget(ctx, nom) {
+  const { alias, elements, liaisons } = nomsDeLaSurface(ctx);
+  return (liaisons.get(nom) ?? 0) > 0 && !alias.has(nom) && !elements.has(nom);
 }
 
 /**

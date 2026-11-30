@@ -29,7 +29,7 @@ import { analyserRelecteur } from './c-relecteur.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { analyserAccesGrist } from './c-grist.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
-import { nomSousAlias } from '../moteur/alias-globales.js';
+import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, baliseCreee } from '../moteur/alias-globales.js';
 
 export { analyserAccesGrist };
 
@@ -2470,6 +2470,118 @@ export function analyserScriptDynamique(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// C-EXFIL-11 — sortie par une balise, une fenêtre, une navigation ou un formulaire
+// ---------------------------------------------------------------------------
+
+/** L'attribut qui fait partir une requête, par balise créée par le code : `new Image().src`, `form.action`. */
+const ATTRIBUT_DE_SORTIE = { img: 'src', iframe: 'src', audio: 'src', video: 'src', embed: 'src', object: 'data', form: 'action' };
+const CANAL_DE_BALISE = { img: 'balise <img>', iframe: 'balise <iframe>', audio: 'balise <audio>', video: 'balise <video>', embed: 'balise <embed>', object: 'balise <object>', form: 'formulaire' };
+/** `location`, `window.location`, `document.location`, `top.location`, `parent.location` : l'adresse de la page, que l'affecter fait quitter. */
+const CHEMIN_LOCATION = /^(?:(?:window|self|globalThis)\.)*(?:(?:top|parent)\.)?(?:document\.)?location$/;
+/** Ce que ni une adresse de page tierce ni une sortie ne désigne : un fichier de la page, un lien d'application (courriel, téléphone), un contenu en ligne, une ancre. */
+const SCHEMA_SANS_HOTE = /^\s*(?:#|\.{0,2}\/(?!\/)|\?|(?:mailto|tel|sms|data|blob|about|javascript):)/i;
+
+/**
+ * Où va une adresse écrite dans le code, pour C-EXFIL-11 : `null` quand elle ne sort pas (fichier de la page, ancre, courriel, Grist, poste local) ou n'est
+ * qu'un nom (`window.open(lien)`, ce que l'agent a mis dans une cellule), sinon `{ h, partiel }` — `h` l'hôte écrit en toutes lettres (`null` quand l'adresse
+ * commence par du calculé), `partiel` quand quelque chose s'y ajoute à l'exécution.
+ */
+function classerSortie(noeud) {
+  const entier = plierLitteraux(noeud);
+  const texte = entier ?? prefixeConcatenationLitteral(noeud) ?? '';
+  if (texte) {
+    if (SCHEMA_SANS_HOTE.test(texte) || !/^\s*(?:https?:)?\/\//i.test(texte)) return null;      // une adresse relative, une ancre, un lien d'application
+    // `'https://api.' + sous + '.example'` ne dit pas l'hôte : il faut qu'il soit fermé par ce qui suit (`/`, `?`, `#`) ou que l'adresse soit entière.
+    const h = entier !== null || /^\s*(?:https?:)?\/\/[^/?#\s]+[/?#]/i.test(texte) ? hote(texte) : null;
+    if (h) return estLocal(h) || estPosteLocal(h) || estGrist(h) ? null : { h, partiel: entier === null };
+  }
+  // Rien d'écrit en tête : un nom, un accès ou le résultat d'une fonction (`lien`, `ligne.url`, `repoLink('aide')`, `URL.createObjectURL(b)`) est une adresse venue d'ailleurs, que la lecture du code
+  // ne suit pas et que l'axe D constate quand la page la demande ; une adresse composée sur place (`base + '?d=' + x`, un gabarit), elle, est dite.
+  if (noeud.type !== 'BinaryExpression' && noeud.type !== 'TemplateLiteral') return null;
+  if (/^(?:(?:window|self|globalThis|document)\.)*location\b/.test(nomPointe(noeud.type === 'BinaryExpression' ? noeud.left : noeud) || '')) return null;   // l'adresse de la page, prolongée
+  return { h: null, partiel: true };
+}
+
+export function analyserSortiesNavigation(ctx) {
+  const constats = [];
+  const vus = new Set();
+  const sousAlias = nomSousAlias(ctx);
+  const alias = aliasDesGlobales(ctx);
+  const elements = elementsCrees(ctx);
+  /** Le nom pointé que désigne vraiment un nœud : sa tête n'est le global que si le widget ne la lie pas ailleurs (`parent` paramètre, `open` fonction du widget). */
+  const global = (noeud) => {
+    const nom = sousAlias(noeud) || '';
+    const tete = (nomPointe(noeud) || '').split('.')[0];
+    return alias.has(tete) || !nomLieDansLeWidget(ctx, tete) ? nom : '';
+  };
+  const estLocation = (noeud) => CHEMIN_LOCATION.test(global(noeud));
+  const balise = (noeud) => (noeud.type === 'Identifier' ? elements.get(noeud.name) : baliseCreee(noeud)) ?? null;
+
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
+    if (!ast) return;
+    const signaler = (n, canal, valeur) => {
+      const classe = classerSortie(valeur);
+      if (!classe) return;
+      const cle = `${unite.chemin}:${ligneDe(n)}:${canal}`;
+      if (vus.has(cle)) return;
+      vus.add(cle);
+      const calcule = !classe.h;
+      const avecDonnees = !calcule && classe.partiel;
+      if (classe.h && (canal.startsWith('balise') || canal === 'formulaire')) enregistrerDestination(ctx, classe.h);   // une balise charge d'elle-même ; un lien, la personne le suit
+      constats.push(constat({
+        regle: 'C-EXFIL-11', axe: 'C', severite: avecDonnees ? 'majeur' : 'mineur', bloquant: false, confiance: 'a_verifier',
+        titre: calcule
+          ? `Sortie par ${canal} vers une adresse qui commence par du calculé`
+          : avecDonnees
+            ? `Sortie par ${canal} vers ${classe.h}, avec une adresse complétée à l'exécution`
+            : `Sortie par ${canal} vers un service externe : ${classe.h}`,
+        fichier: unite.chemin, ligne: ligneDe(n), extrait: extraireSource(unite.source, n).slice(0, 200),
+        constat: calcule
+          ? `Le code donne à ${canal} une adresse dont le début est calculé à l'exécution : la lecture du code seule ne dit pas vers quel hôte elle part.`
+          : avecDonnees
+            ? `Le code donne à ${canal} une adresse qui commence par \`${classe.h}\`, un hôte extérieur à l'instance Grist, et la complète à l'exécution (paramètres, chemin).`
+            : `Le code donne à ${canal} l'adresse de \`${classe.h}\`, un hôte extérieur à l'instance Grist.`,
+        impact: "Une balise, une fenêtre, une navigation ou un formulaire émet une requête sans passer par `fetch`, que les règles réseau lisent : tout ce que l'adresse porte (chemin, paramètres) parvient à l'hôte. C'est la sortie la plus ancienne et la plus discrète (le pixel espion). Un lien voulu vers un autre site et un envoi de données s'écrivent de la même façon : la lecture du code seule ne les distingue pas, d'où « à vérifier ».",
+        remediation: "Si c'est un lien que l'agent ouvre volontairement, le dire dans le README. Si une donnée du document entre dans l'adresse, supprimer ce canal ou documenter ce qui part, vers qui, et pourquoi (RGPD).",
+        referentiels: [REF_GUIDE, 'OWASP Top 10 A10:2021 — SSRF / flux sortants', 'CWE-200'],
+        preuve: { hote: classe.h, canal },
+      }));
+    };
+
+    walk.simple(ast, {
+      AssignmentExpression(n) {
+        if (n.operator !== '=') return;
+        const gauche = n.left;
+        // `location = url`, `location.href = url`, `window.location.href = url`
+        if (estLocation(gauche) && gauche.type === 'Identifier') return signaler(n, 'navigation (location)', n.right);
+        if (gauche.type !== 'MemberExpression') return;
+        const propriete = gauche.computed ? chaineLitterale(gauche.property) : gauche.property.name;
+        if (propriete === 'href' && estLocation(gauche.object)) return signaler(n, 'navigation (location)', n.right);
+        if (estLocation(gauche) && propriete === 'location') return signaler(n, 'navigation (location)', n.right);
+        const type = balise(gauche.object);
+        if (type && ATTRIBUT_DE_SORTIE[type] === propriete) return signaler(n, CANAL_DE_BALISE[type], n.right);
+        // Une balise que le widget n'a pas créée (`querySelector('img')`) : seule une adresse qui commence par un hôte écrit et se complète à l'exécution est dite.
+        if (!type && propriete === 'src' && classerSortie(n.right)?.partiel && classerSortie(n.right)?.h) return signaler(n, 'balise (src)', n.right);
+      },
+      CallExpression(n) {
+        const appelee = n.callee;
+        const nom = global(appelee).replace(/^(?:(?:window|self|globalThis)\.)+/, '');
+        if (nom === 'open' && n.arguments.length) return signaler(n, 'window.open()', n.arguments[0]);
+        if (appelee.type !== 'MemberExpression' || appelee.computed) return;
+        const methode = appelee.property.name;
+        if ((methode === 'assign' || methode === 'replace') && estLocation(appelee.object)) return signaler(n, 'navigation (location)', n.arguments[0]);
+        if (methode === 'setAttribute') {
+          const type = balise(appelee.object);
+          if (type && ATTRIBUT_DE_SORTIE[type] === (chaineLitterale(n.arguments[0]) || '').toLowerCase()) signaler(n, CANAL_DE_BALISE[type], n.arguments[1]);
+        }
+      },
+    });
+  });
+
+  return constats;
+}
+
+// ---------------------------------------------------------------------------
 // C-EXFIL-06 — import() dont la source est calculée à l'exécution
 // ---------------------------------------------------------------------------
 
@@ -2569,6 +2681,6 @@ export const reglesC = [
   analyserInjections, analyserHtmlDangereux, analyserCspPermissive, analyserPostMessage,
   analyserStockage, analyserSecrets, analyserHistorique, analyserInvisibles, analyserRelecteur, analyserAlea,
   analyserEmpreinteAutomatisation, analyserPersistanceHorsWidget,
-  analyserEmissionPostMessage, analyserPressePapiers, analyserScriptDynamique,
+  analyserEmissionPostMessage, analyserPressePapiers, analyserScriptDynamique, analyserSortiesNavigation,
   analyserImportDynamique,
 ];
