@@ -71,6 +71,7 @@ function nomsDeLaSurface(ctx) {
   if (memo && memo.nombre === ctx.fichiers.length) return memo;
 
   const liaisons = new Map();     // nom → nombre d'endroits où il est lié ou affecté
+  const affectations = new Map(); // nom → nombre de `nom = valeur` (une affectation ne lie rien : `location = url` écrit le global)
   const sites = new Map();        // nom → chemins d'API que ces endroits lui donnent
   const compter = (table, nom, valeur = 1) => table.set(nom, (table.get(nom) ?? 0) + valeur);
   const lier = (nom, chemin) => {
@@ -96,7 +97,10 @@ function nomsDeLaSurface(ctx) {
         if (n.init) lierValeur(n.id, n.init);
         else if (n.id.type === 'Identifier') sansValeur.push(n);
       },
-      AssignmentExpression(n) { if (n.operator === '=') lierValeur(n.left, n.right); },
+      AssignmentExpression(n) {
+        if (n.left.type === 'Identifier') compter(affectations, n.left.name);
+        if (n.operator === '=') lierValeur(n.left, n.right);
+      },
       ForInStatement(n) { if (n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => enBoucle.add(d)); },
       ForOfStatement(n) { if (n.left.type === 'VariableDeclaration') n.left.declarations.forEach((d) => enBoucle.add(d)); },
       // `import { run as exec } from './x.js'` : un nom de plus, d'une autre origine. `import { run }` désigne le `run` exporté, le même nom.
@@ -116,7 +120,7 @@ function nomsDeLaSurface(ctx) {
     if (chemin.startsWith('#')) elements.set(nom, chemin.slice(1));
     else alias.set(nom, chemin);
   }
-  const resultat = { nombre: ctx.fichiers.length, alias, elements, liaisons };
+  const resultat = { nombre: ctx.fichiers.length, alias, elements, liaisons, affectations };
   memos.set(ctx, resultat);
   return resultat;
 }
@@ -128,12 +132,12 @@ export const aliasDesGlobales = (ctx) => nomsDeLaSurface(ctx).alias;
 export const elementsCrees = (ctx) => nomsDeLaSurface(ctx).elements;
 
 /**
- * Vrai si le widget lie ou affecte ce nom quelque part (variable, paramètre, fonction, import) sans que ce soit un alias d'API suivi : le nom n'est
- * alors plus le global que son orthographe évoque (`open(url)` dans un widget qui définit `function open`).
+ * Vrai si le widget déclare ce nom quelque part (variable, paramètre, fonction, classe, `catch`, import) sans que ce soit un alias d'API suivi : le nom n'est
+ * alors plus le global que son orthographe évoque (`open(url)` dans un widget qui définit `function open`). Une simple affectation (`location = url`) ne le déclare pas.
  */
 export function nomLieDansLeWidget(ctx, nom) {
-  const { alias, elements, liaisons } = nomsDeLaSurface(ctx);
-  return (liaisons.get(nom) ?? 0) > 0 && !alias.has(nom) && !elements.has(nom);
+  const { alias, elements, liaisons, affectations } = nomsDeLaSurface(ctx);
+  return (liaisons.get(nom) ?? 0) - (affectations.get(nom) ?? 0) > 0 && !alias.has(nom) && !elements.has(nom);
 }
 
 /**

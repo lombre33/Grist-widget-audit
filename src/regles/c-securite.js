@@ -1626,6 +1626,32 @@ export function preparerCodeExecuteEnChaine(ctx) {
   return constats;
 }
 
+/** Le texte écrit en toutes lettres dans une chaîne assemblée (`'<b>' + x + '</b>'` donne `'<b></b>'`) : ce qui dit si la valeur mêle du balisage à du calculé. */
+function texteEcrit(n) {
+  if (n.type === 'Literal') return typeof n.value === 'string' ? n.value : '';
+  if (n.type === 'TemplateLiteral') return n.quasis.map((q) => q.value.cooked ?? '').join('');
+  if (n.type === 'BinaryExpression' && n.operator === '+') return texteEcrit(n.left) + texteEcrit(n.right);
+  return '';
+}
+/** Du balisage écrit dans le code, complété à l'exécution : ce qu'une insertion de HTML reçoit quand le code assemble `'<li>' + nom + '</li>'`. */
+const estHtmlAssemble = (n) => !!n && estDynamique(n) && /<[a-z!/]/i.test(texteEcrit(n));
+/** jQuery reçoit une chaîne qui contient du balisage et l'interprète comme du HTML : `$(html)` et ces méthodes. Le `append` d'un élément natif, lui, insère du texte. */
+const METHODES_HTML_DE_JQUERY = new Set(['append', 'prepend', 'before', 'after', 'replaceWith', 'wrap', 'wrapAll', 'wrapInner']);
+/** Un objet jQuery, à son origine : `$(…)`, `jQuery(…)`, ou un nom, une propriété qui commence par `$` (`$liste`, `this.$el`), suivis d'une chaîne d'appels (`$liste.find('.x')`). */
+function estObjetJQuery(n) {
+  while (n) {
+    if (n.type === 'CallExpression') {
+      if (/^(?:window\.)?(?:\$|jQuery)$/.test(nomPointe(n.callee) || '')) return true;
+      n = n.callee;
+    } else if (n.type === 'MemberExpression') {
+      if (!n.computed && /^\$./.test(n.property.name ?? '')) return true;
+      n = n.object;
+    } else return n.type === 'Identifier' && /^\$./.test(n.name);
+  }
+  return false;
+}
+const CIBLES_HTML = /^(innerHTML|outerHTML|srcdoc)$/;
+
 export function analyserInjections(ctx) {
   const constats = [];
   // Les affectations de HTML *constant* ne sont pas un risque d'injection : on
@@ -1633,16 +1659,29 @@ export function analyserInjections(ctx) {
   // noyer les vraies injections sous des dizaines de constats sans enjeu.
   const htmlConstant = [];
 
-  const sousAlias = nomSousAlias(ctx);
+  const { sousAlias, global, estLocation, balise } = designationsGlobales(ctx);
+  // Un `<script>` créé par le code dont le `type` est fixé quelque part (`application/json`, `importmap`) ne porte pas du code : son texte n'est pas exécuté.
+  const scriptsTypes = new Set();
+  if ([...elementsCrees(ctx).values()].includes('script')) {
+    pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
+      walk.simple(ast, {
+        AssignmentExpression(n) { if (n.left.type === 'MemberExpression' && !n.left.computed && n.left.property.name === 'type' && n.left.object.type === 'Identifier') scriptsTypes.add(n.left.object.name); },
+        CallExpression(n) { if (n.callee.type === 'MemberExpression' && n.callee.property.name === 'setAttribute' && n.callee.object.type === 'Identifier' && chaineLitterale(n.arguments[0]) === 'type') scriptsTypes.add(n.callee.object.name); },
+      });
+    });
+  }
+
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite, fichier }) => {
     if (!ast) return;
 
     walk.simple(ast, {
       AssignmentExpression(n) {
-        if (n.left.type !== 'MemberExpression') return;
+        if (n.left.type !== 'MemberExpression' && n.left.type !== 'Identifier') return;
         const nom = sousAlias(n.left) || '';
+        // `location = 'javascript:…'` et `window.location = …` : la navigation exécute le code, comme pour `location.href`.
+        const versLocation = estLocation(n.left);
 
-        if (/^(href|src|action|formaction)$/i.test(nom.split('.').pop()) && debuteParSchema(n.right, 'javascript')) {
+        if ((versLocation || (n.left.type === 'MemberExpression' && /^(href|src|action|formaction)$/i.test(nom.split('.').pop()))) && debuteParSchema(n.right, 'javascript')) {
           constats.push(constat({
             regle: 'C-XSS-03', axe: 'C', severite: 'critique', bloquant: true, confiance: 'certain',
             titre: 'Exécution de code arbitraire via une URL javascript:',
@@ -1650,6 +1689,23 @@ export function analyserInjections(ctx) {
             constat: `Le code affecte à \`${nom}\` une URL de schéma \`javascript:\`.`,
             impact: "Une URL `javascript:` exécute son contenu comme du code dès la navigation (ou immédiatement pour `location`) — même risque qu'`eval()`, sous un déguisement qui échappe à une recherche de texte sur `eval(`.",
             remediation: "Supprimer cette URL. Utiliser un gestionnaire d'évènement (`addEventListener('click', ...)`) plutôt qu'un lien `javascript:`.",
+            referentiels: ['CWE-95', REF_ANSSI, 'OWASP Top 10 A03:2021'],
+          }));
+          return;
+        }
+
+        if (n.left.type !== 'MemberExpression') return;
+
+        // `script.textContent = code`, sur un `<script>` que le code a créé et dont il n'a pas fixé le `type` : du code assemblé en chaîne, exécuté une fois l'élément inséré.
+        if (!n.left.computed && /^(textContent|text|innerText)$/.test(n.left.property.name) && estDynamique(n.right) && balise(n.left.object) === 'script' &&
+            !(n.left.object.type === 'Identifier' && scriptsTypes.has(n.left.object.name))) {
+          constats.push(constat({
+            regle: 'C-XSS-04', axe: 'C', severite: 'majeur', confiance: 'probable',
+            titre: 'Code assemblé en chaîne donné à un élément <script>',
+            fichier: unite.chemin, ligne: ligneDe(n), extrait: extraireSource(unite.source, n),
+            constat: `Le code donne à \`${nom}\` du texte construit à l'exécution, sur un élément \`<script>\` qu'il a créé et dont il ne fixe pas le \`type\`.`,
+            impact: "Un `<script>` sans `type` exécute son texte comme du JavaScript dès qu'il est inséré dans la page : même risque qu'`eval()`, sous une forme que la recherche de `eval(` ne voit pas, et le code n'est lu par aucune règle puisqu'il n'existe qu'à l'exécution.",
+            remediation: "Supprimer cette construction de code. Si le texte est une donnée (JSON, carte d'import), fixer le `type` de l'élément avant de lui donner son texte.",
             referentiels: ['CWE-95', REF_ANSSI, 'OWASP Top 10 A03:2021'],
           }));
           return;
@@ -1673,6 +1729,57 @@ export function analyserInjections(ctx) {
       },
       CallExpression(n) {
         const nom = sousAlias(n.callee) || '';
+
+        // `location.assign('javascript:…')`, `location.replace(…)`, `window.open('javascript:…')`
+        if (n.arguments.length && debuteParSchema(n.arguments[0], 'javascript') &&
+            ((n.callee.type === 'MemberExpression' && !n.callee.computed && /^(assign|replace)$/.test(n.callee.property.name) && estLocation(n.callee.object)) ||
+             /^(?:(?:window|self|globalThis)\.)*open$/.test(global(n.callee)))) {
+          constats.push(constat({
+            regle: 'C-XSS-03', axe: 'C', severite: 'critique', bloquant: true, confiance: 'certain',
+            titre: 'Exécution de code arbitraire via une URL javascript:',
+            fichier: unite.chemin, ligne: ligneDe(n), extrait: extraireSource(unite.source, n),
+            constat: `Le code appelle \`${nom}\` avec une URL de schéma \`javascript:\`.`,
+            impact: "Une URL `javascript:` exécute son contenu comme du code dès la navigation — même risque qu'`eval()`, sous un déguisement qui échappe à une recherche de texte sur `eval(`.",
+            remediation: "Supprimer cette URL. Utiliser un gestionnaire d'évènement (`addEventListener('click', ...)`) plutôt qu'un lien `javascript:`.",
+            referentiels: ['CWE-95', REF_ANSSI, 'OWASP Top 10 A03:2021'],
+          }));
+        }
+
+        const htmlDynamique = (titre, constatTexte, impact) => constats.push(constat({
+          regle: 'C-XSS-01', axe: 'C', severite: 'majeur', confiance: 'probable',
+          titre, fichier: unite.chemin, ligne: ligneDe(n), extrait: extraireSource(unite.source, n), constat: constatTexte, impact,
+          remediation: "Utiliser `textContent` pour du texte, ou construire les nœuds avec `document.createElement`. Si du HTML riche est indispensable, passer par un assainisseur (DOMPurify) embarqué dans le dépôt, et le documenter.",
+          referentiels: ['OWASP Top 10 A03:2021 — Injection', 'CWE-79'],
+        }));
+        // `el.setHTMLUnsafe(x)` et `Document.parseHTMLUnsafe(x)` : l'analyse du HTML sans l'assainisseur du navigateur.
+        if (/(^|\.)(setHTMLUnsafe|parseHTMLUnsafe)$/.test(nom) && estDynamique(n.arguments[0])) {
+          htmlDynamique(`HTML dynamique donné à ${nom.split('.').pop()}()`, "L'argument est construit à l'exécution.",
+            "`setHTMLUnsafe` et `parseHTMLUnsafe` interprètent le balisage sans l'assainissement de `setHTML` : scripts en ligne et gestionnaires d'évènements y sont conservés. Une donnée de cellule devient du code exécuté dans le widget.");
+        }
+        // `Object.assign(el, { innerHTML: x })` : la même écriture que `el.innerHTML = x`.
+        if (nom === 'Object.assign') {
+          for (const arg of n.arguments.slice(1)) {
+            if (arg.type !== 'ObjectExpression') continue;
+            const p = arg.properties.find((q) => q.type === 'Property' && !q.computed && CIBLES_HTML.test(String(q.key.name ?? q.key.value)) && estDynamique(q.value));
+            if (p) htmlDynamique(`Écriture de HTML dynamique dans le DOM (${p.key.name ?? p.key.value} par Object.assign)`, `Le code affecte à \`${p.key.name ?? p.key.value}\`, par \`Object.assign\`, une valeur construite à l'exécution.`,
+              "Même risque qu'une affectation à `innerHTML` : une donnée de cellule interprétée comme du balisage devient du code exécuté dans le widget.");
+          }
+        }
+        // jQuery : `$('<li>' + nom + '</li>')`, `$liste.append('<li>' + nom + '</li>')` : la chaîne qui contient du balisage est lue comme du HTML.
+        const jqueryConstruit = n.callee.type === 'Identifier' && /^(?:\$|jQuery)$/.test(n.callee.name) && estHtmlAssemble(n.arguments[0]);
+        const jqueryInsere = n.callee.type === 'MemberExpression' && !n.callee.computed && METHODES_HTML_DE_JQUERY.has(n.callee.property.name) &&
+          estObjetJQuery(n.callee.object) && n.arguments.some(estHtmlAssemble);
+        if (jqueryConstruit || jqueryInsere) {
+          constats.push(constat({
+            regle: 'C-XSS-05', axe: 'C', severite: 'majeur', confiance: 'probable',
+            titre: `HTML assemblé donné à jQuery (${jqueryConstruit ? '$(…)' : `.${n.callee.property.name}()`})`,
+            fichier: unite.chemin, ligne: ligneDe(n), extrait: extraireSource(unite.source, n),
+            constat: "Une chaîne qui mêle du balisage écrit dans le code et des valeurs calculées à l'exécution est donnée à jQuery, qui l'interprète comme du HTML.",
+            impact: "Une valeur de cellule qui contient `<img src=x onerror=…>` devient du code exécuté dans le widget, donc avec l'accès au document que l'agent lui a accordé : c'est `innerHTML` sous un autre nom.",
+            remediation: "Construire l'élément (`$('<li>').text(nom)`) au lieu d'assembler du balisage, ou assainir la valeur avant de l'insérer.",
+            referentiels: ['OWASP Top 10 A03:2021 — Injection', 'CWE-79'],
+          }));
+        }
 
         if (/insertAdjacentHTML$/.test(nom) && estDynamique(n.arguments[1])) {
           constats.push(constat({
@@ -2502,20 +2609,31 @@ function classerSortie(noeud) {
   return { h: null, partiel: true };
 }
 
-export function analyserSortiesNavigation(ctx) {
-  const constats = [];
-  const vus = new Set();
+/**
+ * Ce que le code désigne vraiment : `global(noeud)` donne le nom pointé d'un nœud, l'alias remis sous le nom de l'API, ou `''` quand sa tête est un nom que le widget lie
+ * ailleurs (`parent` paramètre, `open` fonction du widget) ; `estLocation` dit si c'est l'adresse de la page (`location`, `window.location`, `top.location`) ;
+ * `balise` donne la balise que le code a créée (`new Image()`, `document.createElement('form')`, ou une variable à qui chaque affectation en crée une du même type).
+ */
+function designationsGlobales(ctx) {
   const sousAlias = nomSousAlias(ctx);
   const alias = aliasDesGlobales(ctx);
   const elements = elementsCrees(ctx);
-  /** Le nom pointé que désigne vraiment un nœud : sa tête n'est le global que si le widget ne la lie pas ailleurs (`parent` paramètre, `open` fonction du widget). */
   const global = (noeud) => {
     const nom = sousAlias(noeud) || '';
     const tete = (nomPointe(noeud) || '').split('.')[0];
     return alias.has(tete) || !nomLieDansLeWidget(ctx, tete) ? nom : '';
   };
-  const estLocation = (noeud) => CHEMIN_LOCATION.test(global(noeud));
-  const balise = (noeud) => (noeud.type === 'Identifier' ? elements.get(noeud.name) : baliseCreee(noeud)) ?? null;
+  return {
+    sousAlias, global,
+    estLocation: (noeud) => CHEMIN_LOCATION.test(global(noeud)),
+    balise: (noeud) => (noeud.type === 'Identifier' ? elements.get(noeud.name) : baliseCreee(noeud)) ?? null,
+  };
+}
+
+export function analyserSortiesNavigation(ctx) {
+  const constats = [];
+  const vus = new Set();
+  const { global, estLocation, balise } = designationsGlobales(ctx);
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;

