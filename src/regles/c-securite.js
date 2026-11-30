@@ -2495,14 +2495,45 @@ export function analyserPressePapiers(ctx) {
  */
 function chargeursDeScripts(ctx) {
   const chargeurs = new Map();
-  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
-    const fonctions = [];
+  const cleDe = (k) => (!k ? null : k.type === 'Identifier' ? k.name : k.type === 'Literal' && typeof k.value === 'string' ? k.value : null);
+  /**
+   * Les fonctions d'une unité, avec la clé sous laquelle un appel les désigne : `load` (fonction), `Chargeur.load` (méthode d'un objet littéral, d'une classe statique, ou
+   * `Chargeur.load = function`), `Classe#load` (méthode d'instance, appelée par `new Classe().load(…)`). `nom` : ce que le widget doit ne déclarer qu'une fois.
+   */
+  const collecter = (ast, walk) => {
+    const liste = [];
+    const ajouter = (cle, f, nom, libelle = cle) => liste.push({ cle, f, nom, libelle });
+    const methodesDeClasse = (nom, classe) => {
+      for (const m of classe.body.body) {
+        if (m.type !== 'MethodDefinition' || m.kind !== 'method' || m.computed || m.key.type !== 'Identifier') continue;
+        ajouter(m.static ? `${nom}.${m.key.name}` : `${nom}#${m.key.name}`, m.value, nom, m.static ? `${nom}.${m.key.name}` : `new ${nom}().${m.key.name}`);
+      }
+    };
     walk.simple(ast, {
-      FunctionDeclaration(n) { if (n.id) fonctions.push([n.id.name, n]); },
-      VariableDeclarator(n) { if (n.id.type === 'Identifier' && FONCTIONS_JS.has(n.init?.type)) fonctions.push([n.id.name, n.init]); },
+      FunctionDeclaration(n) { if (n.id) ajouter(n.id.name, n, n.id.name); },
+      VariableDeclarator(n) {
+        if (n.id.type !== 'Identifier') return;
+        if (FONCTIONS_JS.has(n.init?.type)) ajouter(n.id.name, n.init, n.id.name);
+        else if (n.init?.type === 'ObjectExpression') {
+          for (const p of n.init.properties) if (p.type === 'Property' && !p.computed && cleDe(p.key) && FONCTIONS_JS.has(p.value?.type)) ajouter(`${n.id.name}.${cleDe(p.key)}`, p.value, n.id.name);
+        } else if (n.init?.type === 'ClassExpression') methodesDeClasse(n.id.name, n.init);
+      },
+      ClassDeclaration(n) { if (n.id) methodesDeClasse(n.id.name, n); },
+      AssignmentExpression(n) {
+        const g = n.left;
+        if (n.operator === '=' && g.type === 'MemberExpression' && !g.computed && g.object.type === 'Identifier' && g.property.type === 'Identifier' && FONCTIONS_JS.has(n.right.type)) ajouter(`${g.object.name}.${g.property.name}`, n.right, g.object.name);
+      },
     });
-    for (const [nom, f] of fonctions) {
-      if (declarationsDe(ctx, nom) !== 1) continue;
+    return liste;
+  };
+  // Une clé portée par deux fonctions (deux méthodes de ce nom, une méthode et une affectation) peut désigner l'autre : elle n'est pas suivie.
+  const exemplaires = new Map();
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
+    for (const { cle } of collecter(ast, walk)) exemplaires.set(cle, (exemplaires.get(cle) ?? 0) + 1);
+  });
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
+    for (const { cle, f, nom, libelle } of collecter(ast, walk)) {
+      if (exemplaires.get(cle) !== 1 || declarationsDe(ctx, nom) !== 1) continue;
       const parametres = f.params.map((p) => (p.type === 'Identifier' ? p.name : null));
       const elements = new Map();    // nom local → balise créée dans la fonction
       const lies = new Map();        // nom local d'élément → { index, attribut }
@@ -2521,10 +2552,20 @@ function chargeursDeScripts(ctx) {
         AssignmentExpression(n) { if (n.left.type === 'MemberExpression' && !n.left.computed) lire(n.left.object, n.left.property.name, n.right); },
         CallExpression(n) { if (n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'setAttribute') lire(n.callee.object, (chaineLitterale(n.arguments[0]) || '').toLowerCase(), n.arguments[1]); },
       });
-      for (const [element, { index, type }] of lies) chargeurs.set(nom, { index, type, protege: integrite.has(element) });
+      for (const [element, { index, type }] of lies) chargeurs.set(cle, { index, type, protege: integrite.has(element), libelle });
     }
   });
   return chargeurs;
+}
+
+/** La clé sous laquelle `chargeursDeScripts` désigne ce qu'un appel appelle : `load`, `Chargeur.load`, `new Classe().load` donne `Classe#load` ; null sinon. */
+function cleDeLAppel(appelee) {
+  if (appelee.type === 'Identifier') return appelee.name;
+  if (appelee.type !== 'MemberExpression' || appelee.computed || appelee.property.type !== 'Identifier') return null;
+  const o = appelee.object;
+  if (o.type === 'Identifier') return `${o.name}.${appelee.property.name}`;
+  if (o.type === 'NewExpression' && o.callee.type === 'Identifier') return `${o.callee.name}#${appelee.property.name}`;
+  return null;
 }
 
 export function analyserScriptDynamique(ctx) {
@@ -2637,9 +2678,9 @@ export function analyserScriptDynamique(ctx) {
       },
       // `load('https://cdn…/lib.js')` : l'adresse écrite à l'appel est celle que la fonction donne au script. Une adresse calculée reste dite par le constat de la fonction elle-même.
       CallExpression(n) {
-        const chargeur = n.callee.type === 'Identifier' ? chargeurs.get(n.callee.name) : null;
+        const chargeur = chargeurs.get(cleDeLAppel(n.callee));
         if (chargeur) {
-          if (n.arguments[chargeur.index] && !destination(n.arguments[chargeur.index]).dynamique) signaler(n, n.callee.name, n.arguments[chargeur.index], chargeur);
+          if (n.arguments[chargeur.index] && !destination(n.arguments[chargeur.index]).dynamique) signaler(n, chargeur.libelle, n.arguments[chargeur.index], chargeur);
           return;
         }
         if (!/(^|\.)setAttribute$/.test(nomPointe(n.callee) || '')) return;

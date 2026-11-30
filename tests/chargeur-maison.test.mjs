@@ -61,3 +61,41 @@ test("C-EXFIL-05 : une fonction qui ne donne pas son argument au script, ou déf
   const deuxFois = scripts({ 'a.js': CHARGEUR.trim(), 'app.js': "function load(u) { return u; }\nload('https://cdn.example/lib.js');" });
   assert.deepEqual(nommes(deuxFois), []);
 });
+
+const CORPS = "{ const s = document.createElement('script'); s.src = u; document.head.appendChild(s); }";
+
+test("C-EXFIL-05 : un chargeur appelé comme méthode (objet littéral, classe statique ou d'instance, affectation) nomme lui aussi l'adresse écrite à l'appel", () => {
+  const appels = [
+    [`const Chargeur = { load(u) ${CORPS} };\nChargeur.load('https://cdn.example/lib.js');`, 'Chargeur.load'],
+    [`const Chargeur = { charger: (u) => ${CORPS} };\nChargeur.charger('https://cdn.example/lib.js');`, 'Chargeur.charger'],
+    [`const Chargeur = { 'load': function (u) ${CORPS} };\nChargeur.load('https://cdn.example/lib.js');`, 'Chargeur.load'],
+    [`class Chargeur { static load(u) ${CORPS} }\nChargeur.load('https://cdn.example/lib.js');`, 'Chargeur.load'],
+    [`class Chargeur { load(u) ${CORPS} }\nnew Chargeur().load('https://cdn.example/lib.js');`, 'new Chargeur().load'],
+    [`const Chargeur = class { static load(u) ${CORPS} };\nChargeur.load('https://cdn.example/lib.js');`, 'Chargeur.load'],
+    [`const Chargeur = {};\nChargeur.load = function (u) ${CORPS};\nChargeur.load('https://cdn.example/lib.js');`, 'Chargeur.load'],
+  ];
+  for (const [code, appel] of appels) {
+    const [c, ...autres] = nommes(scripts(code));
+    assert.ok(c, code);
+    assert.equal(autres.length, 0, code);
+    assert.equal(c.severite, 'critique', code);
+    assert.equal(c.bloquant, true, code);
+    assert.match(c.titre, /cdn\.example/, code);
+    assert.ok(c.titre.includes(`par ${appel}()`), `${c.titre} : ${code}`);
+    assert.equal(c.ligne, code.split('\n').length, `l'appel est la dernière ligne : ${code}`);
+  }
+  const [sri] = nommes(scripts("const Chargeur = { load(u, h) { const s = document.createElement('script'); s.src = u; s.integrity = h; document.head.appendChild(s); } };\nChargeur.load('https://cdn.example/lib.js', 'sha384-abc');"));
+  assert.notEqual(sri.bloquant, true, "l'intégrité fixée par la méthode");
+});
+
+test("C-EXFIL-05 : une méthode définie deux fois, un objet déclaré deux fois, un autre objet qui a la même méthode ou une méthode qui ne donne pas son argument au script ne sont pas des chargeurs", () => {
+  for (const code of [
+    `const C = { load(u) ${CORPS}, load(u) { return u; } };\nC.load('https://cdn.example/lib.js');`,
+    `const C = { load(u) ${CORPS} };\nC.load = function (u) { return u; };\nC.load('https://cdn.example/lib.js');`,
+    `function a() { const C = { load(u) ${CORPS} }; return C; }\nfunction b() { const C = { load(u) { return u; } }; C.load('https://cdn.example/lib.js'); }`,
+    `const C = { load(u) ${CORPS} };\nimage.load('https://cdn.example/lib.js');\nautre.C.load('https://cdn.example/lib.js');`,
+    `class C { load(u) ${CORPS} }\nC.load('https://cdn.example/lib.js');`,
+    `class C { static load(u) ${CORPS} }\nnew C().load('https://cdn.example/lib.js');`,
+    "const C = { load(u) { const s = document.createElement('script'); s.src = './local.js'; s.dataset.origine = u; } };\nC.load('https://cdn.example/lib.js');",
+  ]) assert.deepEqual(nommes(scripts(code)), [], code);
+});
