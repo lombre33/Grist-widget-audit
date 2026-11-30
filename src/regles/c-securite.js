@@ -29,7 +29,7 @@ import { analyserRelecteur } from './c-relecteur.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { analyserAccesGrist } from './c-grist.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
-import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, baliseCreee, texteDe } from '../moteur/alias-globales.js';
+import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, declarationsDe, baliseCreee, texteDe } from '../moteur/alias-globales.js';
 
 export { analyserAccesGrist };
 
@@ -2488,9 +2488,49 @@ export function analyserPressePapiers(ctx) {
  * entièrement, et peut en plus être déclenché tardivement (après un délai, une
  * interaction), hors de la fenêtre d'observation initiale de l'axe D.
  */
+/**
+ * Les fonctions du widget qui chargent un script (ou une feuille) dont l'adresse est un de leurs paramètres : `function load(u) { const s = document.createElement('script'); s.src = u; … }`.
+ * `nom → { index, type, protege }` : la position du paramètre, la balise, et si la fonction fixe un `integrity` sur l'élément. Seule une fonction que le widget ne déclare qu'une fois
+ * est suivie : un nom défini deux fois peut désigner l'autre.
+ */
+function chargeursDeScripts(ctx) {
+  const chargeurs = new Map();
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, walk }) => {
+    const fonctions = [];
+    walk.simple(ast, {
+      FunctionDeclaration(n) { if (n.id) fonctions.push([n.id.name, n]); },
+      VariableDeclarator(n) { if (n.id.type === 'Identifier' && FONCTIONS_JS.has(n.init?.type)) fonctions.push([n.id.name, n.init]); },
+    });
+    for (const [nom, f] of fonctions) {
+      if (declarationsDe(ctx, nom) !== 1) continue;
+      const parametres = f.params.map((p) => (p.type === 'Identifier' ? p.name : null));
+      const elements = new Map();    // nom local → balise créée dans la fonction
+      const lies = new Map();        // nom local d'élément → { index, attribut }
+      const integrite = new Set();
+      walk.simple(f.body, {
+        VariableDeclarator(d) { const b = d.id.type === 'Identifier' ? baliseCreee(d.init) : null; if (b === 'script' || b === 'link') elements.set(d.id.name, b); },
+      });
+      if (!elements.size) continue;
+      const lire = (objet, attribut, valeur) => {
+        const type = objet?.type === 'Identifier' ? elements.get(objet.name) : null;
+        if (!type) return;
+        if (attribut === 'integrity') integrite.add(objet.name);
+        else if (attribut === (type === 'script' ? 'src' : 'href') && valeur?.type === 'Identifier' && parametres.includes(valeur.name)) lies.set(objet.name, { index: parametres.indexOf(valeur.name), type });
+      };
+      walk.simple(f.body, {
+        AssignmentExpression(n) { if (n.left.type === 'MemberExpression' && !n.left.computed) lire(n.left.object, n.left.property.name, n.right); },
+        CallExpression(n) { if (n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'setAttribute') lire(n.callee.object, (chaineLitterale(n.arguments[0]) || '').toLowerCase(), n.arguments[1]); },
+      });
+      for (const [element, { index, type }] of lies) chargeurs.set(nom, { index, type, protege: integrite.has(element) });
+    }
+  });
+  return chargeurs;
+}
+
 export function analyserScriptDynamique(ctx) {
   const constats = [];
   const vus = new Set();
+  const chargeurs = chargeursDeScripts(ctx);
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
@@ -2512,7 +2552,6 @@ export function analyserScriptDynamique(ctx) {
         if (parent?.type === 'AssignmentExpression' && parent.left.type === 'Identifier') variablesElement.set(parent.left.name, balise);
       },
     });
-    if (!variablesElement.size) return;
 
     // Un `integrity` assigné sur le même élément — avant ou après la source,
     // par affectation ou par `setAttribute`, peu importe l'ordre ou la forme
@@ -2536,8 +2575,9 @@ export function analyserScriptDynamique(ctx) {
       },
     });
 
-    function signaler(noeud, nomVariable, valeurNoeud) {
-      const type = variablesElement.get(nomVariable);
+    /** `via` : un appel à une fonction du widget qui donne son argument au `src` d'un script qu'elle crée (`load('https://cdn…')`), au lieu d'une affectation. */
+    function signaler(noeud, nomVariable, valeurNoeud, via = null) {
+      const type = via ? via.type : variablesElement.get(nomVariable);
       const nomBalise = type === 'script' ? '<script>' : '<link>';
       const attribut = type === 'script' ? 'src' : 'href';
 
@@ -2555,7 +2595,7 @@ export function analyserScriptDynamique(ctx) {
       vus.add(cle);
       if (!dynamique) enregistrerDestination(ctx, h);
 
-      const protege = !dynamique && variablesAvecIntegrite.has(nomVariable);
+      const protege = !dynamique && (via ? via.protege : variablesAvecIntegrite.has(nomVariable));
       // Un <script> injecté exécute du code avec tous les privilèges du widget ;
       // un <link> externe n'atteint « que » l'exfiltration par sélecteurs CSS ou
       // un contenu non garanti d'une visite à l'autre — un risque réel mais
@@ -2568,12 +2608,12 @@ export function analyserScriptDynamique(ctx) {
         confiance: dynamique ? 'a_verifier' : 'certain',
         titre: dynamique
           ? `Élément ${nomBalise} créé dynamiquement, avec un ${attribut} calculé à l'exécution`
-          : `Élément ${nomBalise} créé dynamiquement et pointé vers un service externe : ${h}${protege ? ' (intégrité vérifiée)' : ''}`,
+          : `Élément ${nomBalise} créé dynamiquement et pointé vers un service externe : ${h}${via ? ` (par ${nomVariable}())` : ''}${protege ? ' (intégrité vérifiée)' : ''}`,
         fichier: unite.chemin, ligne: ligneDe(noeud),
         extrait: extraireSource(unite.source, noeud),
         constat: dynamique
           ? `Le code crée un élément \`${nomBalise}\` par \`createElement('${type}')\` puis lui donne un ${attribut} construit à l'exécution (affectation ou \`setAttribute\`) : la lecture du code seule ne permet pas de savoir quelle ressource sera réellement chargée.`
-          : `Le code crée un élément \`${nomBalise}\` par \`createElement('${type}')\` et l'attache à \`${h}\`, un service extérieur à l'instance Grist${protege ? ', avec un attribut `integrity` assigné sur le même élément' : " sans contrôle d'intégrité (`integrity`)"}.`,
+          : `Le code ${via ? `appelle \`${nomVariable}()\`, qui crée un élément \`${nomBalise}\` et lui donne l'adresse reçue en argument, pour l'attacher` : `crée un élément \`${nomBalise}\` par \`createElement('${type}')\` et l'attache`} à \`${h}\`, un service extérieur à l'instance Grist${protege ? ', avec un attribut `integrity` assigné sur le même élément' : " sans contrôle d'intégrité (`integrity`)"}.`,
         impact: type === 'script'
           ? "Un script inséré de cette façon échappe à l'analyse statique du HTML (qui ne lit que les balises `<script src>` déjà présentes dans le document), et peut être déclenché après un délai ou une interaction de l'agent, hors de la fenêtre d'observation d'un audit ponctuel. Une fois exécuté, ce script a tous les privilèges du widget, donc l'accès que l'agent lui a accordé au document."
           : "Une feuille de style ou une ressource préchargée insérée de cette façon échappe à l'analyse statique du HTML : elle peut exfiltrer des données affichées via des sélecteurs d'attribut CSS, ou changer de contenu d'une visite à l'autre sans qu'aucune revue ne le revoie.",
@@ -2595,7 +2635,13 @@ export function analyserScriptDynamique(ctx) {
         if (n.left.property.name !== (type === 'script' ? 'src' : 'href')) return;
         signaler(n, n.left.object.name, n.right);
       },
+      // `load('https://cdn…/lib.js')` : l'adresse écrite à l'appel est celle que la fonction donne au script. Une adresse calculée reste dite par le constat de la fonction elle-même.
       CallExpression(n) {
+        const chargeur = n.callee.type === 'Identifier' ? chargeurs.get(n.callee.name) : null;
+        if (chargeur) {
+          if (n.arguments[chargeur.index] && !destination(n.arguments[chargeur.index]).dynamique) signaler(n, n.callee.name, n.arguments[chargeur.index], chargeur);
+          return;
+        }
         if (!/(^|\.)setAttribute$/.test(nomPointe(n.callee) || '')) return;
         if (n.callee.type !== 'MemberExpression' || n.callee.object.type !== 'Identifier') return;
         const type = variablesElement.get(n.callee.object.name);

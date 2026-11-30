@@ -149,8 +149,14 @@ export function texteDe(ctx) {
  * alors plus le global que son orthographe évoque (`open(url)` dans un widget qui définit `function open`). Une simple affectation (`location = url`) ne le déclare pas.
  */
 export function nomLieDansLeWidget(ctx, nom) {
-  const { alias, elements, liaisons, affectations } = nomsDeLaSurface(ctx);
-  return (liaisons.get(nom) ?? 0) - (affectations.get(nom) ?? 0) > 0 && !alias.has(nom) && !elements.has(nom);
+  const { alias, elements } = nomsDeLaSurface(ctx);
+  return declarationsDe(ctx, nom) > 0 && !alias.has(nom) && !elements.has(nom);
+}
+
+/** Combien de fois le widget déclare ce nom (variable, paramètre, fonction, classe, `catch`, import) : une fonction qui n'existe qu'une fois se lit là où elle est écrite. */
+export function declarationsDe(ctx, nom) {
+  const { liaisons, affectations } = nomsDeLaSurface(ctx);
+  return (liaisons.get(nom) ?? 0) - (affectations.get(nom) ?? 0);
 }
 
 /**
