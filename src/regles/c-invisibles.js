@@ -27,6 +27,7 @@ import { constat } from '../moteur/modele.js';
 import { numeroLigne } from '../moteur/lignes.js';
 import { lire, unitesJs } from '../moteur/analyse-js.js';
 import { neutraliser } from '../moteur/texte-du-widget.js';
+import { VERROU_A_TOUT_NIVEAU } from '../moteur/verrous.js';
 
 const MAX_OCCURRENCES = 5000;
 const MAX_LIGNES_DITES = 20;
@@ -45,7 +46,7 @@ const ETIQUETTE = /[\u{E0000}-\u{E007F}]/u;
 const DRAPEAU = /\u{1F3F4}[\u{E0020}-\u{E007E}]{2,8}\u{E007F}/gu;
 
 const EXTENSIONS_DE_DOCUMENT = new Set(['.md', '.markdown', '.txt', '.rst', '.adoc', '']);
-const VERROUS = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/;
+const VERROUS = VERROU_A_TOUT_NIVEAU;
 
 const point = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
 

@@ -14,6 +14,7 @@ import { analyserSurface } from '../regles/c-surface.js';
 import { analyserIllisibles } from '../regles/c-illisibles.js';
 import { mentionsParLigne } from './analyse-js.js';
 import { constat } from './modele.js';
+import { VERROU_DE_DEPENDANCES } from './verrous.js';
 
 // Règles dont l'emplacement est une balise de la page et non du code : elles disent elles-mêmes ce que la page a de particulier (gabarit, standard seul).
 const REGLES_DE_PAGE = new Set(['C-EXFIL-03', 'C-DOM-01', 'C-DOM-02', 'C-CSP-01', 'C-CSP-02', 'C-CSP-03']);
@@ -38,7 +39,6 @@ function ajouterMentions(ctx, constats) {
 }
 
 // Même test que `e-dependances.js`, qui ne lance `npm audit` que sur un dépôt qui verrouille ses dépendances.
-const VERROU_DE_DEPENDANCES = /^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/;
 
 /**
  * `--sans-reseau` : `npm audit` (E-VULN-01) n'a pas été lancé. Pour un dépôt qui verrouille ses dépendances, l'axe E est vu en

@@ -23,13 +23,14 @@ import { spawnSync } from 'node:child_process';
 import { constat } from '../moteur/modele.js';
 import { numeroLigne } from '../moteur/lignes.js';
 import { formatsDans, masquer } from './c-secrets.js';
+import { VERROU_A_TOUT_NIVEAU } from '../moteur/verrous.js';
 
 const DELAI_DE_LECTURE = 60_000;
 const OCTETS_LUS = 64 * 1024 * 1024;
 const PLAFOND_DE_VALEURS = 50;
 const LONGUEUR_DU_COMMIT = 12;
 /** Un fichier de verrouillage porte des empreintes, non du code : il n'est pas lu. */
-const VERROUS = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/;
+const VERROUS = VERROU_A_TOUT_NIVEAU;
 
 /** Git ne lance rien de ce que le dépôt audité nomme dans sa configuration, ne pagine pas, ne convertit pas, ne compare pas par un programme externe. */
 const OPTIONS_DE_GIT = ['-c', 'core.fsmonitor=false', '-c', 'core.pager=cat', '-c', 'core.quotepath=false', '-c', 'log.showSignature=false'];

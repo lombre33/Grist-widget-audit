@@ -25,6 +25,7 @@ import { lirePage, integriteProtege, urlDe, urlDeCarte, mentionDe } from '../mot
 import { creerNpmIsole, REGISTRE_NPM } from './npm-isole.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
+import { VERROU_DE_DEPENDANCES } from '../moteur/verrous.js';
 
 const estLocalHote = (h) => !h || h === 'widget.local' || h === 'localhost' || h === '127.0.0.1';
 /**
@@ -228,7 +229,7 @@ export async function analyserPaquetNpm(ctx, options = {}) {
 
   const prod = Object.entries(paquet.dependencies ?? {});
   const dev = Object.entries(paquet.devDependencies ?? {});
-  const lock = ctx.fichiers.some((f) => /^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(f.chemin));
+  const lock = ctx.fichiers.some((f) => VERROU_DE_DEPENDANCES.test(f.chemin));
 
   if ((prod.length || dev.length) && !lock) {
     constats.push(constat({
@@ -337,15 +338,17 @@ export function interpreterAudit(stdout) {
 
 /**
  * Lance `npm audit` dans un dossier neutre, isolé du dépôt audité (voir `npm-isole.js`) — pas dans `racine` directement. On ne copie que ce qu'il
- * faut à l'audit — `package.json` et `package-lock.json` — jamais le `.npmrc` du dépôt.
+ * faut à l'audit — `package.json` et le verrou (`npm-shrinkwrap.json` ou `package-lock.json`) — jamais le `.npmrc` du dépôt.
  */
 async function npmAudit(racine) {
-  const verrou = path.join(racine, 'package-lock.json');
-  if (!fs.existsSync(verrou)) return { erreur: 'aucun package-lock.json' };
+  // npm lit `npm-shrinkwrap.json` avant `package-lock.json` : le même format, le même audit.
+  const nomVerrou = ['npm-shrinkwrap.json', 'package-lock.json'].find((nom) => fs.existsSync(path.join(racine, nom)));
+  if (!nomVerrou) return { erreur: 'aucun package-lock.json' };
+  const verrou = path.join(racine, nomVerrou);
 
   const npm = creerNpmIsole();
   try {
-    fs.copyFileSync(verrou, path.join(npm.dossier, 'package-lock.json'));
+    fs.copyFileSync(verrou, path.join(npm.dossier, nomVerrou));
     const paquetSrc = path.join(racine, 'package.json');
     if (fs.existsSync(paquetSrc)) {
       fs.copyFileSync(paquetSrc, path.join(npm.dossier, 'package.json'));

@@ -34,6 +34,7 @@ import { constat } from '../moteur/modele.js';
 import { pourChaqueUniteJs, chaineLitterale } from '../moteur/analyse-js.js';
 import { numeroLigne } from '../moteur/lignes.js';
 import { citer, citerSiBesoin } from '../moteur/texte-du-widget.js';
+import { VERROU_A_TOUT_NIVEAU } from '../moteur/verrous.js';
 
 /**
  * Le début d'une suite de caractères de base64 URL. Les formats dont la queue est une suite longue ne se cherchent qu'à son
@@ -520,7 +521,7 @@ function constatDeNomValeur(f, ligne, forme, nomLu, valeur, jugement) {
 const MOTIF_DE_SECRET = /secret|token|passw(?:or)?d|passphrase|mot[_-]?de[_-]?passe|api[_-]?key|(?:private|access|auth|master|signing|encryption)[_-]?key|authorization/i;
 const MOTIF_DE_SECRET_GLOBAL = new RegExp(MOTIF_DE_SECRET.source, 'gi');
 
-const VERROUS = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/;
+const VERROUS = VERROU_A_TOUT_NIVEAU;
 const EXTENSIONS_DE_CONFIGURATION = new Set(['.json', '.yml', '.yaml', '.ini', '.properties', '.toml', '.env']);
 
 /** `.env`, `.env.local`, `.npmrc`, `.json`, `.yml`, `.yaml`, `.ini`, `.properties`, `.toml`. Jamais une carte de sources, jamais un README. */

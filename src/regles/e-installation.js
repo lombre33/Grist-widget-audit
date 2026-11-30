@@ -16,6 +16,7 @@
  */
 import { constat } from '../moteur/modele.js';
 import { citer } from '../moteur/texte-du-widget.js';
+import { VERROU_NPM } from '../moteur/verrous.js';
 
 const SCRIPTS_D_INSTALLATION = ['preinstall', 'install', 'postinstall'];
 const LONGUEUR_DE_COMMANDE = 200;
@@ -89,7 +90,7 @@ export function analyserInstallation(ctx) {
     }));
   }
 
-  const verrou = ctx.fichiers.find((f) => f.chemin === 'package-lock.json' && typeof f.contenu === 'string');
+  const verrou = ctx.fichiers.find((f) => VERROU_NPM.test(f.chemin) && typeof f.contenu === 'string');
   let json = null;
   if (verrou) { try { json = JSON.parse(verrou.contenu); } catch { json = null; } }
   if (!json) return constats;
@@ -101,7 +102,7 @@ export function analyserInstallation(ctx) {
     constats.push(constat({
       regle: 'E-INSTALL-02', axe: 'E', severite: 'info', confiance: 'certain',
       titre: `${noms.length} dépendance(s) lancent un script à l'installation`,
-      fichier: 'package-lock.json', ligne: ligneDe(verrou, `"${avecScript[0].chemin}"`) ?? undefined,
+      fichier: verrou.chemin, ligne: ligneDe(verrou, `"${avecScript[0].chemin}"`) ?? undefined,
       constat: `Le fichier de verrouillage marque ${noms.length} paquet(s) \`hasInstallScript\` : ${dits(noms)}.`,
       impact: "Ces paquets exécutent du code sur le poste de qui installe le dépôt. Beaucoup le font honnêtement (compilation, téléchargement d'un binaire) : c'est aussi le canal par lequel une dépendance compromise se propage.",
       remediation: "Installer avec `npm install --ignore-scripts` pour un audit ou une chaîne d'intégration, et n'autoriser que les scripts dont on a besoin.",
@@ -124,7 +125,7 @@ export function analyserInstallation(ctx) {
     constats.push(constat({
       regle: 'E-VERROU-01', axe: 'E', severite: http ? 'majeur' : 'mineur', confiance: 'certain',
       titre: http ? `${noms.length} paquet(s) téléchargés sans TLS` : `${noms.length} paquet(s) téléchargés hors du registre officiel`,
-      fichier: 'package-lock.json', ligne: ligneDe(verrou, `"${liste[0].chemin}"`) ?? undefined,
+      fichier: verrou.chemin, ligne: ligneDe(verrou, `"${liste[0].chemin}"`) ?? undefined,
       constat: http
         ? `Le fichier de verrouillage donne une adresse \`http://\` pour : ${dits(noms)}.`
         : `Le fichier de verrouillage donne une adresse hors de registry.npmjs.org (un autre registre, une archive, un dépôt git) pour : ${dits(noms)}.`,
@@ -141,7 +142,7 @@ export function analyserInstallation(ctx) {
     constats.push(constat({
       regle: 'E-VERROU-02', axe: 'E', severite: 'mineur', confiance: 'certain',
       titre: `${noms.length} paquet(s) du registre sans empreinte d'intégrité`,
-      fichier: 'package-lock.json', ligne: ligneDe(verrou, `"${sansEmpreinte[0].chemin}"`) ?? undefined,
+      fichier: verrou.chemin, ligne: ligneDe(verrou, `"${sansEmpreinte[0].chemin}"`) ?? undefined,
       constat: `Le fichier de verrouillage n'a pas d'\`integrity\` pour : ${dits(noms)}.`,
       impact: "Sans empreinte, npm n'a rien pour vérifier que le contenu téléchargé est celui qui a été verrouillé : un paquet modifié à la source serait installé sans contrôle.",
       remediation: "Régénérer le fichier de verrouillage (`npm install --package-lock-only`) depuis un poste qui atteint le registre officiel.",

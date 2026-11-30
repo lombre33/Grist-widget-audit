@@ -20,6 +20,7 @@ import { paquetNpmDeAdresse } from '../moteur/bibliotheque.js';
 import { interrogerOsv, constatsOsv, cleDe, MAX_PAQUETS as MAX_OSV } from './e-osv.js';
 import { REGISTRE_NPM } from './npm-isole.js';
 import { identifierLesEmbarquees, constatsIdentiques } from './e-identique.js';
+import { VERROU_NPM } from '../moteur/verrous.js';
 
 /** Bornes d'un rapport lisible et d'un verrou hostile : un nom ou une version est coupé, les listes sont bornées (le total exact est gardé). */
 const LONGUEUR_MAX = 100;
@@ -37,7 +38,7 @@ const objetDe = (valeur) => (valeur && typeof valeur === 'object' && !Array.isAr
 
 /** Le verrou npm lu hors ligne : ses paquets, ou la raison pour laquelle on ne les a pas. */
 function lireVerrou(ctx) {
-  const fichier = ctx.fichiers.find((f) => f.chemin === 'package-lock.json');
+  const fichier = ctx.fichiers.find((f) => VERROU_NPM.test(f.chemin));
   if (!fichier || typeof fichier.contenu !== 'string') return { etat: 'non-lu', paquets: null };
   try {
     const paquets = JSON.parse(fichier.contenu).packages;
