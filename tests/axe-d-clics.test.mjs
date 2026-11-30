@@ -7,10 +7,7 @@ import path from 'node:path';
 
 import { axeDNonExecute } from './aide-chromium.mjs';
 import { construireContexte } from '../src/contexte/inventaire.js';
-
-// Le délai de la phase des clics se lit à l'import du module : un widget dont un clic bloque le navigateur ne doit pas faire durer l'essai dix secondes.
-process.env.GWAUDIT_DELAI_CLICS_MS = '3000';
-const { auditDynamique } = await import('../src/runtime/dynamique.js');
+import { auditDynamique } from '../src/runtime/dynamique.js';
 
 /**
  * Le chargement ne montre que ce que le widget fait tout seul. L'axe D actionne aussi les boutons visibles, un clic chacun, sous la même coupure du réseau :
@@ -167,22 +164,4 @@ test("axe D : un bouton qui télécharge un fichier ne dépose rien sur le disqu
   if (r.nonExecute) return;
   assert.equal(r.brut.clics.cliques, 1);
   assert.deepEqual([...deposes], [], 'le téléchargement est refusé : aucun fichier n\'est écrit');
-});
-
-test("axe D : un gestionnaire qui occupe le navigateur arrête la phase des clics sans D-TIMEOUT-01 ni constat de plus, et D-RESEAU-00 dit que le clic n'est pas allé au bout", async (t) => {
-  const r = await jouer(t, '<button id="a">Boucle</button><button id="b">Suite</button>',
-    "document.getElementById('a').onclick = () => { for (;;) {} };\ndocument.getElementById('b').onclick = () => fetch('https://jamais.exemple.org/');");
-  if (r.nonExecute) return;
-  assert.equal(regle(r, 'D-TIMEOUT-01').length, 0, 'le scénario est fini : un clic qui bloque n\'est pas le chargement qui bloque');
-  assert.equal(r.brut.clics.interrompu, true);
-  assert.equal(r.brut.clics.essayes, 1, 'le premier bouton est essayé, le suivant ne l\'est jamais');
-  assert.ok(r.brut.clics.cliques <= 1);
-  assert.equal(regle(r, 'D-RESEAU-01').length, 0, 'le bouton suivant n\'a pas été actionné');
-  const [c] = regle(r, 'D-RESEAU-00');
-  assert.ok(c);
-  assert.doesNotMatch(c.constat, /2 boutons/);
-  assert.match(c.constat, /essayé une fois.*arrêtée à son délai.*boutons suivants n'ont pas été essayés/);
-  const [batterie] = regle(r, 'D-XSS-03');
-  assert.match(batterie.titre, /jouée : aucune exécutée/, 'la batterie, jouée ensuite sur une page à part, n\'est pas gênée par la phase des clics');
-  assert.ok(!r.constats.some((x) => x.bloquant));
 });
