@@ -418,6 +418,19 @@ lui-même. Concrètement :
   avec un document minimal — quelques colonnes, dont une valeur contient une
   charge de test XSS — et journalise chaque appel reçu.
 
+- Une fois le scénario fini (journal, accessibilité et XSS mesurés), le harnais **actionne les boutons visibles** du widget, une fois chacun
+  (douze au plus, dans l'ordre de la page) : `button`, `role="button"`, `input` de type bouton, `summary`. Pas les liens, pas les champs de
+  fichier, aucun champ rempli. Un envoi branché sur un clic (`const f = fetch; f(url)` dans un gestionnaire) ne part pas au chargement : sans ce clic,
+  « aucune requête observée » (D-RESEAU-00) aurait été dit d'un bouton que personne n'avait actionné. Ce que cette phase ne change pas : le même
+  navigateur, la même coupure du réseau (DNS, proxy, interception des requêtes, WebSocket), la même page hôte simulée (jamais un vrai document
+  Grist). Elle resserre même deux choses : aucun téléchargement n'est accepté (un bouton « Exporter » ne dépose rien sur le disque de la machine
+  qui audite) et les boîtes de dialogue sont rejetées ; les fenêtres qu'un clic ouvre sont fermées dès le clic fini. Une requête partie d'un clic se lit comme au
+  chargement (D-RESEAU-01) ; une page ouverte ou une fenêtre changée d'adresse par un clic (`window.open`) se lit comme un lien (D-RESEAU-04,
+  mineur, non bloquant : l'adresse est dite, ce qu'elle transporte ne l'est pas). Ce que les clics écrivent dans la console ou en erreur n'est pas jugé :
+  l'hôte est un faux Grist, un bouton peut y échouer (aucune ligne sélectionnée) sans que le widget soit défaillant. La phase a son propre délai (10 s,
+  `GWAUDIT_DELAI_CLICS_MS`) : un gestionnaire qui occupe le navigateur l'arrête, sans D-TIMEOUT-01 (le scénario était fini), et D-RESEAU-00 dit
+  alors que les clics ne sont pas allés au bout. D-RESEAU-00 dit toujours ce qui a été actionné, jamais plus.
+
 - Une fois le scénario fini et ses constats faits, une **batterie de charges d'attaque** est jouée sur une page à part du même
   Chromium, sous la même neutralisation du réseau (D-XSS-02, D-XSS-03). La sonde de D-XSS-01 n'essaie qu'une charge, la balise
   `<img onerror>`, dans une cellule ; la batterie en essaie 19, une par contexte où une valeur peut atterrir (texte HTML, valeur

@@ -99,6 +99,58 @@ export function avecDelai(promesse, ms, libelle) {
 }
 
 /**
+ * Les clics de l'axe D. Le chargement ne montre que ce que le widget fait tout seul : un bouton qui envoie des données (`const f = fetch; f(url)` dans un gestionnaire de
+ * clic) n'émet rien tant que personne ne l'actionne, et le rapport pouvait alors dire « aucune requête observée ». Après le scénario, le harnais actionne donc chaque
+ * bouton visible du widget, une fois, dans l'ordre de la page.
+ *
+ * Rien de plus n'est permis qu'au chargement : le même navigateur, sous la même coupure du réseau (DNS, proxy, `context.route`, WebSocket), la même page hôte simulée,
+ * jamais un vrai document Grist. Les boutons seuls (`button`, `role="button"`, `input` de type bouton, `summary`), pas les liens ni les champs de fichier ; aucun champ
+ * n'est rempli. Les téléchargements sont refusés, les boîtes de dialogue rejetées, les fenêtres ouvertes fermées après chaque clic. Cette phase a son propre délai :
+ * un widget lent ou un gestionnaire qui occupe le navigateur ne déclenche jamais D-TIMEOUT-01, la phase s'arrête et dit qu'elle n'est pas allée au bout.
+ */
+const DELAI_CLICS_MS = Number(process.env.GWAUDIT_DELAI_CLICS_MS) || 10_000;
+const DELAI_D_UN_CLIC_MS = 1_500;
+const CLICS_MAX = 12;
+const SELECTEUR_DES_BOUTONS = 'button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary';
+
+/**
+ * Actionne les boutons visibles du cadre du widget, un clic chacun (douze au plus), puis ferme les fenêtres que les clics ont ouvertes.
+ * @returns {Promise<{essayes: number, cliques: number, interrompu: boolean}>} `essayes` : les boutons visibles auxquels un clic a été tenté ; `cliques` : ceux dont le clic est allé
+ * au bout (un clic peut échouer sur un bouton recouvert, ou parce qu'un gestionnaire occupe le navigateur) ; `interrompu` : le délai de la phase est tombé.
+ */
+async function cliquerLesBoutons(page, contexte) {
+  const resultat = { essayes: 0, cliques: 0, interrompu: false };
+  const cadre = page.frames().find((f) => f !== page.mainFrame());
+  if (!cadre) return resultat;
+  let arret = false;
+  // Seules les fenêtres que les clics ouvrent sont fermées : une page que l'audit ouvre ensuite (la batterie) n'est jamais de celles-là, même si un clic abandonné se termine tard.
+  const ouvertes = new Set();
+  const surFenetre = (p) => { if (p !== page) ouvertes.add(p); };
+  contexte.on('page', surFenetre);
+  const fermerLesFenetres = async () => { for (const p of [...ouvertes]) { ouvertes.delete(p); await p.close().catch(() => {}); } };
+  try {
+    await avecDelai((async () => {
+      const boutons = await cadre.$$(SELECTEUR_DES_BOUTONS);
+      for (const bouton of boutons) {
+        if (arret || resultat.essayes >= CLICS_MAX) break;
+        if (!(await bouton.isVisible()) || !(await bouton.isEnabled())) continue;
+        resultat.essayes++;
+        await bouton.click({ timeout: DELAI_D_UN_CLIC_MS, noWaitAfter: true }).then(() => { resultat.cliques++; }, () => {});
+        if (arret) break;
+        await page.waitForTimeout(200);
+        await fermerLesFenetres();
+      }
+    })(), DELAI_CLICS_MS, 'clics');
+  } catch {
+    arret = true;
+    resultat.interrompu = true;
+  }
+  contexte.off('page', surFenetre);
+  await fermerLesFenetres();
+  return resultat;
+}
+
+/**
  * Arguments de lancement de Chromium qui coupent son trafic réseau propre
  * (mise à jour de composants, Safe Browsing, synchronisation…), en plus de
  * l'interception `context.route()` posée sur les pages. Deux couches,
@@ -526,7 +578,13 @@ export async function auditDynamique(ctx, options = {}) {
   }
 
   const constats = [];
-  const brut = { requetes: [], requetesLocales: [], substitutionApiGrist: [], consoles: [], erreursPage: [], journalHote: null, a11y: null };
+  // `requetesClic` : ce que les clics ont fait partir (même lecture que `requetes`) ; `navigationsClic` : une page ouverte ou une fenêtre changée d'adresse par un clic, à la manière d'un lien ;
+  // `consolesClic` et `erreursPageClic` : ce que les clics ont écrit, que l'audit ne juge pas (le harnais n'est pas un vrai Grist, un bouton peut y échouer sans que le widget soit défaillant).
+  const brut = {
+    requetes: [], requetesLocales: [], substitutionApiGrist: [], consoles: [], erreursPage: [], journalHote: null, a11y: null,
+    requetesClic: [], navigationsClic: [], consolesClic: [], erreursPageClic: [], clics: null,
+  };
+  let phaseClic = false;
   let navigateur, page, arreterServeur, serveurChromium, dossierTravail;
   let demarreSansBacASable = false;
 
@@ -603,8 +661,10 @@ export async function auditDynamique(ctx, options = {}) {
       throw erreurLancement;
     }
     if (!bacASableChromium()) { constats.push(constatSansBacASable()); demarreSansBacASable = true; }
-    const contexte = await navigateur.newContext({ locale: 'fr-FR', viewport: { width: 1280, height: 900 } });
+    // Aucun téléchargement n'est accepté : un bouton « Exporter » ne dépose rien sur le disque de la machine qui audite.
+    const contexte = await navigateur.newContext({ locale: 'fr-FR', viewport: { width: 1280, height: 900 }, acceptDownloads: false });
     page = await contexte.newPage();
+    page.on('dialog', (d) => { d.dismiss().catch(() => {}); });
 
     // Un message émis par l'API officielle de Grist (servie par l'audit ou substituée) n'est pas le fait du widget : voir `apiGrist` dans constatsConsole.
     const venantDeLApiGrist = (m) => {
@@ -613,8 +673,8 @@ export async function auditDynamique(ctx, options = {}) {
         return /(^|\/)grist-plugin-api\.js$/.test(u.pathname) && (u.origin !== origine || apiServie.has(u.pathname));
       } catch { return false; }
     };
-    page.on('console', (m) => brut.consoles.push({ type: m.type(), texte: m.text().slice(0, 500), ...(venantDeLApiGrist(m) ? { apiGrist: true } : {}) }));
-    page.on('pageerror', (e) => brut.erreursPage.push(String(e?.message ?? e).slice(0, 500)));
+    page.on('console', (m) => (phaseClic ? brut.consolesClic : brut.consoles).push({ type: m.type(), texte: m.text().slice(0, 500), ...(venantDeLApiGrist(m) ? { apiGrist: true } : {}) }));
+    page.on('pageerror', (e) => (phaseClic ? brut.erreursPageClic : brut.erreursPage).push(String(e?.message ?? e).slice(0, 500)));
 
     // Interception réseau : voir l'en-tête du module pour la justification.
     await contexte.route('**/*', (route) => {
@@ -643,11 +703,18 @@ export async function auditDynamique(ctx, options = {}) {
       }
       if (local) { brut.requetesLocales.push({ url, methode: req.method() }); return route.continue(); }
 
-      brut.requetes.push({
+      const requete = {
         url, methode: req.method(), hote: h,
         ressourceType: req.resourceType(),
         corps: req.method() !== 'GET' ? (req.postData() ?? '').slice(0, 300) : null,
-      });
+      };
+      // Un clic qui ouvre une page ou change l'adresse de la fenêtre se lit comme un lien (D-RESEAU-04) ; tout le reste, y compris une page chargée dans le cadre du widget, comme au chargement.
+      // Une fenêtre qui s'ouvre n'a pas encore de cadre quand sa première requête passe : `frame()` lève alors.
+      let fenetre = false;
+      if (phaseClic && requete.ressourceType === 'document') {
+        try { fenetre = req.frame()?.parentFrame() === null; } catch { fenetre = true; }
+      }
+      (fenetre ? brut.navigationsClic : phaseClic ? brut.requetesClic : brut.requetes).push(requete);
       // Court-circuit : le widget « croit » avoir reçu une réponse, mais rien n'a quitté le bac à sable.
       return route.fulfill({ status: 204, body: '' });
     });
@@ -672,7 +739,7 @@ export async function auditDynamique(ctx, options = {}) {
       const url = ws.url();
       let h;
       try { h = new URL(url).hostname; } catch { h = null; }
-      brut.requetes.push({
+      (phaseClic ? brut.requetesClic : brut.requetes).push({
         url, methode: 'WEBSOCKET', hote: h,
         ressourceType: 'websocket',
         corps: null,
@@ -736,6 +803,12 @@ export async function auditDynamique(ctx, options = {}) {
       else throw e;
     }
 
+    // Les clics, une fois le scénario fini et ses mesures prises (journal, XSS, accessibilité) : jamais quand le widget n'a pas été chargé ou a bloqué le navigateur.
+    if (!delaiDepasse && !brut.erreurHote && brut.journalHote) {
+      phaseClic = true;
+      try { brut.clics = await cliquerLesBoutons(page, contexte); } finally { phaseClic = false; }
+    }
+
     // --- Constats ---
 
     if (delaiDepasse) {
@@ -769,7 +842,7 @@ export async function auditDynamique(ctx, options = {}) {
       }));
     }
 
-    constats.push(...constatsReseau(brut.requetes, brut.substitutionApiGrist, { scenarioComplet: !delaiDepasse }));
+    constats.push(...constatsReseau([...brut.requetes, ...brut.requetesClic], brut.substitutionApiGrist, { scenarioComplet: !delaiDepasse, clics: brut.clics, navigations: brut.navigationsClic }));
     constats.push(...constatsXss(brut.xssExecutes));
     constats.push(...constatsA11y(brut.a11y, brut.a11yErreur));
     constats.push(...constatsConsole(brut.consoles, brut.erreursPage, brut.requetes.length));
@@ -851,8 +924,26 @@ function constatsDocumentsGrist(requetes) {
   }));
 }
 
-function constatsReseau(toutesRequetes, substitutionApiGrist = [], { scenarioComplet = true } = {}) {
+/** Ce que la phase des clics a fait, dit sans en promettre plus : « aucune requête observée » ne s'étend jamais à un bouton qui n'a pas été actionné. */
+function phraseDesClics(clics) {
+  if (!clics) return "Aucun bouton n'a été actionné.";
+  const { essayes, cliques, interrompu } = clics;
+  if (!essayes) return interrompu ? "La phase des clics s'est arrêtée à son délai avant d'avoir pu essayer un bouton : aucun bouton n'a été actionné." : "Le widget n'a aucun bouton visible : aucun clic n'a été joué.";
+  const s = (n) => (n > 1 ? 's' : '');
+  const boutons = `${essayes} bouton${s(essayes)} visible${s(essayes)}`;
+  const reserve = `(${CLICS_MAX} au plus ; les liens et les champs ne sont pas cliqués, rien n'est saisi)`;
+  const dit = essayes === cliques
+    ? `${boutons} actionné${s(essayes)} une fois${essayes > 1 ? ' chacun' : ''}, après le scénario ${reserve}.`
+    : `${boutons} essayé${s(essayes)} une fois, après le scénario ${reserve}, dont ${cliques ? `${cliques} actionné${s(cliques)}` : 'aucun actionné'} jusqu'au bout : les autres étaient recouverts, ou un gestionnaire a laissé le navigateur sans réponse.`;
+  return interrompu ? `${dit} La phase des clics s'est arrêtée à son délai : les boutons suivants n'ont pas été essayés.` : dit;
+}
+
+function constatsReseau(toutesRequetes, substitutionApiGrist = [], { scenarioComplet = true, clics = null, navigations = [] } = {}) {
   const constats = [];
+  // Une page ouverte ou une fenêtre changée d'adresse par un clic ressemble à un lien : dit, mais ni critique ni bloquant. L'adresse peut porter des données, que l'audit ne lit pas.
+  const navigationsTierces = navigations.filter((r) => !estGrist(r.hote));
+  const parHoteNavigation = new Map();
+  for (const r of navigationsTierces) (parHoteNavigation.get(r.hote) ?? parHoteNavigation.set(r.hote, []).get(r.hote)).push(r);
   // Un appel à l'API Grist officielle (ou à l'instance de l'État) est l'usage normal d'un widget : il reste neutralisé comme les autres, mais n'est pas un contact avec un tiers.
   const requetes = toutesRequetes.filter((r) => !estGrist(r.hote));
   // Sauf vers un document précis : le document ouvert dans le scénario est joint par la `baseUrl` de `getAccessToken`, à l'adresse de l'hôte de test, jamais chez Grist.
@@ -867,16 +958,24 @@ function constatsReseau(toutesRequetes, substitutionApiGrist = [], { scenarioCom
       remediation: 'Voir C-EXFIL-03.',
     }));
   }
+  constats.push(...[...parHoteNavigation.entries()].map(([hote, liste]) => constat({
+    regle: 'D-RESEAU-04', axe: 'D', severite: 'mineur', confiance: 'prouve',
+    titre: `Un clic a ouvert une page ou changé l'adresse de la fenêtre vers ${hote ?? '(hôte inconnu)'}`,
+    constat: `${liste.length} navigation(s) provoquée(s) par un clic du harnais sur un bouton : ${liste.slice(0, 5).map((r) => `${r.methode} ${r.url}`).join(' ; ')}.`,
+    impact: "Comme un lien : c'est la personne qui clique, et la page s'ouvre ou remplace celle du widget ; rien n'a été chargé (la navigation a été neutralisée par le harnais). L'adresse peut cependant porter des données du document dans ses paramètres : l'audit ne lit pas ce qu'elle transporte.",
+    remediation: "Vérifier que l'adresse ne contient aucune valeur du document (voir C-EXFIL-11 pour l'endroit du code), et la documenter si elle est voulue.",
+    preuve: { hote, navigations: liste.slice(0, 10) },
+  })));
   if (!requetes.length) {
     // Un scénario interrompu (D-TIMEOUT-01) n'a pas « joué » chargement,
     // réception de données et modification : il ne peut pas conclure que
     // rien n'est sorti. L'absence de requête n'est alors pas un constat.
-    if (!scenarioComplet || constatsDocuments.length) return constats;
+    if (!scenarioComplet || constatsDocuments.length || navigationsTierces.length) return constats;
     constats.push(constat({
       regle: 'D-RESEAU-00', axe: 'D', severite: 'info', confiance: 'prouve',
       titre: 'Aucune requête vers un domaine tiers observée à l\'exécution',
-      constat: "En dehors de l'API Grist elle-même (son chargement et les appels aux hôtes Grist officiels), le widget n'a émis, pendant le scénario joué (chargement, réception de données, modification simulée), aucune requête réseau vers un domaine tiers.",
-      impact: "Sur ce scénario précis, les constats C-EXFIL-02 (destination calculée à l'exécution) éventuels sont infirmés : ils ne se sont pas déclenchés. Un scénario plus long ou une autre action de l'agent pourrait en déclencher d'autres — cette vérification n'est pas exhaustive.",
+      constat: `En dehors de l'API Grist elle-même (son chargement et les appels aux hôtes Grist officiels), le widget n'a émis, pendant le scénario joué (chargement, réception de données, modification simulée), aucune requête réseau vers un domaine tiers. ${phraseDesClics(clics)}`,
+      impact: "Sur ce scénario précis, les constats C-EXFIL-02 (destination calculée à l'exécution) éventuels sont infirmés : ils ne se sont pas déclenchés. Ce qui n'a pas été actionné (un lien, un champ, un bouton qui demande une saisie ou qui n'apparaît qu'avec d'autres données, un évènement du clavier ou du temps) n'est pas couvert : cette vérification n'est pas exhaustive.",
       remediation: 'Rien à corriger sur ce point.',
     }));
     return constats;
