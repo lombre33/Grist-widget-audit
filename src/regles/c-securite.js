@@ -28,6 +28,7 @@ import { analyserInvisibles } from './c-invisibles.js';
 import { analyserRelecteur } from './c-relecteur.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { analyserAccesGrist } from './c-grist.js';
+import { analyserHtmlDeFrameworks } from './c-xss-frameworks.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
 import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, declarationsDe, baliseCreee, texteDe } from '../moteur/alias-globales.js';
 
@@ -3049,7 +3050,7 @@ export const reglesC = [
   // fichier du dépôt, sans angle mort ni traitement spécial.
   preparerCodeExecuteEnChaine,
   analyserAccesGrist, analyserSortiesReseau, analyserRessourcesExternes,
-  analyserInjections, analyserHtmlDangereux, analyserCspPermissive, analyserPostMessage,
+  analyserInjections, analyserHtmlDeFrameworks, analyserHtmlDangereux, analyserCspPermissive, analyserPostMessage,
   analyserStockage, analyserSecrets, analyserHistorique, analyserInvisibles, analyserRelecteur, analyserAlea,
   analyserEmpreinteAutomatisation, analyserPersistanceHorsWidget,
   analyserEmissionPostMessage, analyserPressePapiers, analyserScriptDynamique, analyserSortiesNavigation, analyserCanauxHorsCsp,

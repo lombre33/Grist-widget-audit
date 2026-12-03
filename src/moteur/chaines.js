@@ -11,7 +11,7 @@
 import { constat } from './modele.js';
 import { citer } from './texte-du-widget.js';
 
-const INJECTION = new Set(['C-XSS-01', 'C-XSS-02', 'C-XSS-03', 'C-XSS-04', 'C-XSS-05', 'C-XSS-07', 'D-XSS-01']);
+const INJECTION = new Set(['C-XSS-01', 'C-XSS-02', 'C-XSS-03', 'C-XSS-04', 'C-XSS-05', 'C-XSS-07', 'C-XSS-08', 'D-XSS-01']);
 const SORTIE = new Set(['C-EXFIL-01', 'C-EXFIL-02', 'D-RESEAU-01']);
 const REFERENTIELS = ['OWASP Top 10 A03:2021 — Injection', 'OWASP Top 10 A08:2021 — Software and Data Integrity Failures', 'ANSSI — Recommandations pour la sécurisation des sites web'];
 
