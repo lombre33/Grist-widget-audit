@@ -2825,6 +2825,55 @@ function designationsGlobales(ctx) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// C-EXFIL-12 — canal de sortie que la CSP ne ferme pas : WebRTC et WebTransport
+// ---------------------------------------------------------------------------
+
+const CANAUX_HORS_CSP = /^(?:RTCPeerConnection|webkitRTCPeerConnection|WebTransport)$/;
+
+/** Les noms qu'un `new` construit, sous alias et à travers `new (window.RTCPeerConnection || window.webkitRTCPeerConnection)()`. */
+function nomsConstruits(callee, global) {
+  if (callee.type === 'LogicalExpression') return [...nomsConstruits(callee.left, global), ...nomsConstruits(callee.right, global)];
+  if (callee.type === 'ConditionalExpression') return [...nomsConstruits(callee.consequent, global), ...nomsConstruits(callee.alternate, global)];
+  const nom = global(callee);
+  return nom ? [nom.split('.').pop()] : [];
+}
+
+/**
+ * Une connexion WebRTC (`new RTCPeerConnection(…)`) ou WebTransport part vers un serveur que le widget désigne (serveur ICE, STUN, TURN), sans `fetch` : la directive `connect-src` de la CSP ne
+ * la ferme pas, et rien ne la rend visible à l'exécution dans l'audit (la neutralisation réseau de l'axe D ne la voit pas non plus). Un widget de données n'a aucune raison d'en ouvrir une :
+ * « à vérifier », jamais bloquant (un widget de visioconférence est possible, et l'hôte visé n'est pas lu).
+ */
+export function analyserCanauxHorsCsp(ctx) {
+  const constats = [];
+  const vus = new Set();
+  const { global } = designationsGlobales(ctx);
+  pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
+    if (!ast) return;
+    walk.simple(ast, {
+      NewExpression(n) {
+        const nom = nomsConstruits(n.callee, global).find((x) => CANAUX_HORS_CSP.test(x));
+        if (!nom) return;
+        const ligne = ligneDe(n);
+        const cle = `${unite.chemin}:${ligne}:${nom}`;
+        if (vus.has(cle)) return;
+        vus.add(cle);
+        constats.push(constat({
+          regle: 'C-EXFIL-12', axe: 'C', severite: 'majeur', bloquant: false, confiance: 'a_verifier',
+          titre: `Connexion ${nom === 'WebTransport' ? 'WebTransport' : 'WebRTC'} ouverte par le widget (${nom})`,
+          fichier: unite.chemin, ligne, extrait: extraireSource(unite.source, n).slice(0, 200),
+          constat: `Le code construit \`${nom}\`, qui ouvre une connexion vers un serveur que le widget désigne (ICE, STUN, TURN) sans passer par \`fetch\`.`,
+          impact: "La directive `connect-src` de la politique de sécurité de contenu ne ferme pas ce canal, et l'audit ne le voit pas à l'exécution : une donnée du document placée dans l'identifiant d'un serveur TURN, ou dans le nom d'hôte d'un serveur STUN, sort sans qu'aucune règle réseau ne la signale. Un widget qui lit des données de tableur n'a pas de raison d'en ouvrir une.",
+          remediation: "Supprimer cette connexion. Si le widget fait de la visioconférence ou du pair-à-pair, le dire dans le README, avec les serveurs utilisés et ce qui transite.",
+          referentiels: [REF_GUIDE, 'OWASP Top 10 A10:2021 — SSRF / flux sortants', 'CWE-200'],
+          preuve: { canal: nom },
+        }));
+      },
+    });
+  });
+  return constats;
+}
+
 export function analyserSortiesNavigation(ctx) {
   const constats = [];
   const vus = new Set();
@@ -3003,6 +3052,6 @@ export const reglesC = [
   analyserInjections, analyserHtmlDangereux, analyserCspPermissive, analyserPostMessage,
   analyserStockage, analyserSecrets, analyserHistorique, analyserInvisibles, analyserRelecteur, analyserAlea,
   analyserEmpreinteAutomatisation, analyserPersistanceHorsWidget,
-  analyserEmissionPostMessage, analyserPressePapiers, analyserScriptDynamique, analyserSortiesNavigation,
+  analyserEmissionPostMessage, analyserPressePapiers, analyserScriptDynamique, analyserSortiesNavigation, analyserCanauxHorsCsp,
   analyserImportDynamique,
 ];

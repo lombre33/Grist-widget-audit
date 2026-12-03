@@ -13,7 +13,7 @@ import { pourChaqueUniteJs, nomPointe, chaineLitterale } from './analyse-js.js';
 /** Les objets et fonctions globaux dont un alias est suivi : ceux que les règles de l'axe C regardent. */
 const TETES = new Set([
   'window', 'self', 'globalThis',
-  'fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest',
+  'fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport',
   'navigator', 'document', 'Math', 'localStorage', 'sessionStorage', 'caches', 'indexedDB',
   'eval', 'Function', 'setTimeout', 'setInterval', 'Worker', 'SharedWorker',
   'location', 'open', 'parent', 'top', 'opener',
