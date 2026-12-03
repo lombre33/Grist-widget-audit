@@ -35,6 +35,7 @@ import * as esbuild from 'esbuild';
 import { demarrerServeur } from './serveur.js';
 import { constat } from '../moteur/modele.js';
 import { colonnesLuesParLeWidget } from '../moteur/colonnes-lues.js';
+import { globaleIntrouvable, globaleDUneBibliothequeCoupee } from '../moteur/globales-de-bibliotheques.js';
 import { analyserAccesAppat } from '../regles/d-perimetre.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { jouerBatterie, constatsBatterie } from './batterie-attaque.js';
@@ -910,7 +911,7 @@ export async function auditDynamique(ctx, options = {}) {
     constats.push(...constatsReseau([...brut.requetes, ...brut.requetesClic], brut.substitutionApiGrist, { scenarioComplet: !delaiDepasse, clics: brut.clics, navigations: brut.navigationsClic }));
     constats.push(...constatsXss(brut.xssExecutes));
     constats.push(...constatsA11y(brut.a11y, brut.a11yErreur));
-    constats.push(...constatsConsole(brut.consoles, brut.erreursPage, brut.requetes.length));
+    constats.push(...constatsConsole(brut.consoles, brut.erreursPage, brut.requetes));
     constats.push(...constatsNegociationAcces(brut.journalHote));
     constats.push(...analyserAccesAppat(brut.journalHote, ctx));
 
@@ -1119,7 +1120,7 @@ export function constatsA11y(violations, erreur) {
 
 const MOTIF_ERREUR_IMPORT_NEUTRALISE = /Failed to load module script|net::ERR_FAILED|Failed to fetch dynamically imported module/i;
 
-function constatsConsole(consoles, erreursPage, nbRequetesNeutralisees) {
+function constatsConsole(consoles, erreursPage, requetesNeutralisees) {
   const constats = [];
   // Les erreurs que l'API officielle de Grist produit elle-même (ex. son thème injecté refusé par la CSP `style-src 'self'` d'un widget bien conçu) ne sont pas celles du widget.
   const toutesErreurs = consoles.filter((c) => c.type === 'error' && !c.apiGrist && !c.charge);
@@ -1128,28 +1129,35 @@ function constatsConsole(consoles, erreursPage, nbRequetesNeutralisees) {
   // voit alors cet import échouer, ce qui est un artefact du bac à sable,
   // pas un défaut du widget. On les sépare pour ne pas accuser le widget
   // d'une erreur que l'audit lui-même a provoquée.
+  // Il en va de même d'un « X is not defined » dont X est la globale d'une bibliothèque connue que le widget charge par une adresse que l'audit a coupée (voir globales-de-bibliotheques.js).
+  const nbRequetesNeutralisees = requetesNeutralisees.length;
+  const scriptsCoupes = requetesNeutralisees.filter((r) => r.ressourceType === 'script').map((r) => r.url);
+  const globaleCoupee = (texte) => globaleDUneBibliothequeCoupee(globaleIntrouvable(texte), scriptsCoupes);
   const bruitDuSandbox = nbRequetesNeutralisees > 0
-    ? toutesErreurs.filter((c) => MOTIF_ERREUR_IMPORT_NEUTRALISE.test(c.texte))
+    ? toutesErreurs.filter((c) => MOTIF_ERREUR_IMPORT_NEUTRALISE.test(c.texte) || globaleCoupee(c.texte))
     : [];
   const erreurs = toutesErreurs.filter((c) => !bruitDuSandbox.includes(c));
+  const pageCoupees = nbRequetesNeutralisees > 0 ? erreursPage.filter(globaleCoupee) : [];
+  const erreursDePage = erreursPage.filter((e) => !pageCoupees.includes(e));
+  const nbBruit = bruitDuSandbox.length + pageCoupees.length;
 
-  if (bruitDuSandbox.length) {
+  if (nbBruit) {
     constats.push(constat({
       regle: 'D-CONSOLE-02', axe: 'D', severite: 'info', confiance: 'certain',
-      titre: `${bruitDuSandbox.length} erreur(s) de chargement liée(s) à la neutralisation réseau de l'audit`,
-      constat: "Des imports de modules vers un domaine tiers ont échoué parce que l'audit a neutralisé la requête (voir D-RESEAU-01/02) — pas parce que le widget est défaillant.",
-      impact: "Sans rapport avec la qualité du widget. Avec un accès réseau réel, ces imports auraient abouti (ou échoué pour d'autres raisons, propres à l'environnement de l'agent).",
+      titre: `${nbBruit} erreur(s) de chargement liée(s) à la neutralisation réseau de l'audit`,
+      constat: "Des imports de modules, ou des bibliothèques chargées depuis un domaine tiers, ont échoué parce que l'audit a neutralisé la requête (voir D-RESEAU-01/02) — pas parce que le widget est défaillant.",
+      impact: "Sans rapport avec la qualité du widget. Avec un accès réseau réel, ces imports auraient abouti (ou échoué pour d'autres raisons, propres à l'environnement de l'agent). Tant que la bibliothèque n'est pas chargée, ce que le widget en fait n'est pas joué.",
       remediation: "Aucune action liée à ce constat. Réduire plutôt la dépendance à des imports distants — voir E-DEP-01.",
     }));
   }
-  if (erreurs.length || erreursPage.length) {
+  if (erreurs.length || erreursDePage.length) {
     constats.push(constat({
       regle: 'D-CONSOLE-01', axe: 'D', severite: 'mineur', confiance: 'prouve',
-      titre: `${erreurs.length + erreursPage.length} erreur(s) JavaScript pendant l'exécution`,
-      constat: [...erreurs.map((e) => e.texte), ...erreursPage].slice(0, 8).join(' | '),
+      titre: `${erreurs.length + erreursDePage.length} erreur(s) JavaScript pendant l'exécution`,
+      constat: [...erreurs.map((e) => e.texte), ...erreursDePage].slice(0, 8).join(' | '),
       impact: "Une erreur non gérée pendant un scénario aussi simple qu'un chargement de document suggère que le widget suppose une forme de données plus stricte que ce que Grist peut fournir en pratique (cellule vide, type inattendu).",
       remediation: 'Ajouter des gardes sur les données manquantes ou de type inattendu.',
-      preuve: { erreurs: erreurs.slice(0, 10), erreursPage: erreursPage.slice(0, 10) },
+      preuve: { erreurs: erreurs.slice(0, 10), erreursPage: erreursDePage.slice(0, 10) },
     }));
   }
   return constats;
