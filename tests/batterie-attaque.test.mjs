@@ -152,3 +152,17 @@ test("un widget qui rend tout en texte : aucune charge ne s'exécute, D-XSS-03 d
   assert.match(info.titre, new RegExp(`${NOMBRE_DE_CHARGES} charges d'attaque jouée : aucune exécutée`));
   assert.equal(info.preuve.donneesLues, true);
 });
+
+test("un widget qui ne montre qu'une ligne à la fois (onRecord) : les charges qui attendent un geste sont déclenchées ligne après ligne, et ce qui s'exécute à l'affichage reste dit « à l'affichage »", async (t) => {
+  const racine = widget(t, [
+    "grist.ready({ requiredAccess: 'read table' });",
+    "grist.onRecord((r) => { document.getElementById('app').innerHTML = `<div title=\"${r.Nom}\">carte</div>`; });",
+  ].join('\n'));
+  const { constats, nonExecute } = await auditDynamique(construireContexte(racine), {});
+  if (nonExecute) { axeDNonExecute(t, constats); return; }
+  const d = constats.find((c) => c.regle === 'D-XSS-02');
+  assert.ok(d, `D-XSS-02 attendu : ${constats.map((c) => c.regle).join(' ')}`);
+  assert.match(d.constat, /valeur d'attribut entre guillemets, fermée par un guillemet, à l'affichage/);
+  assert.match(d.constat, /gestionnaire ajouté sans balise \(guillemets non échappés\), après un focus simulé/);
+  assert.match(d.constat, /gestionnaire de survol ajouté \(guillemets non échappés\), après un survol simulé/);
+});

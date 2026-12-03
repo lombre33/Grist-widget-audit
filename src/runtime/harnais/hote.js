@@ -176,11 +176,13 @@ export function creerHoteGrist(iframe, doc, reglage = {}) {
     /**
      * Pose le curseur sur chaque ligne du document, l'une après l'autre : `grist.onRecord` ne reçoit une ligne que par ce message, comme dans Grist quand on clique une ligne. Sans ce parcours, un widget
      * qui affiche la ligne sous le curseur (une fiche, une carte) ne reçoit jamais rien. Borné : au-delà de `maximum` lignes, les suivantes ne sont pas visitées.
+     * `apresChaque` : appelée une fois la ligne affichée (la batterie d'attaque y déclenche les gestes de la ligne, que le widget ne montre plus quand le curseur passe à la suivante).
      */
-    async parcourirCurseur({ maximum = 40, pauseMs = 40 } = {}) {
+    async parcourirCurseur({ maximum = 40, pauseMs = 40, apresChaque = null } = {}) {
       for (const rowId of (doc.colonnes.id ?? []).slice(0, maximum)) {
         await rpc.postMessage({ tableId: doc.tableId, rowId });
         await new Promise((r) => setTimeout(r, pauseMs));
+        if (typeof apresChaque === 'function') await apresChaque(rowId);
       }
     },
     /** Simule une modification de cellule côté document : redéclenche onRecords côté widget. */

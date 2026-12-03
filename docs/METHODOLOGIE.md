@@ -436,7 +436,7 @@ lui-même. Concrètement :
   (l'hôte la lie à la colonne du même nom, comme le ferait la personne dans le panneau de création). Chacune porte la charge sur chaque ligne.
   Le curseur passe sur chaque ligne (40 au plus) : un widget qui n'affiche que la ligne sous le curseur (`grist.onRecord`) la reçoit. Sans cela,
   une charge posée dans le champ d'un formulaire public n'atteignait un widget que s'il lisait `Nom` ou `Commentaire` par `onRecords`.
-  Les charges qui attendent un geste ne sont jouées que sur la dernière ligne présentée à un widget qui n'en montre qu'une.
+  Les charges qui attendent un geste (survol, focus, clic) sont déclenchées à chaque ligne que le curseur présente : un widget qui n'en montre qu'une à la fois (`grist.onRecord`) ne montre plus la précédente quand le curseur passe à la suivante. Ce qu'un geste exécute est dit « après » ce geste, jamais « à l'affichage ».
   Une erreur du navigateur qui désigne une adresse faite de la charge (l'image `x` introuvable, une cellule donnée à `img.src`) n'est pas mise
   sur le compte du widget.
 

@@ -169,6 +169,17 @@ export async function jouerBatterie({ contexte, origine, urlWidget, document: ba
       window.__WIDGET_URL__ = widgetUrl;
       window.__REGLAGE__ = { niveauAccorde: 'full' };
     }, { doc: documentDeBatterie(base), widgetUrl: adresseDeBatterie(urlWidget) });
+    // Un widget qui ne montre qu'une ligne à la fois (`grist.onRecord`) ne montre plus la charge d'une ligne quand le curseur passe à la suivante : les gestes sont déclenchés ligne après ligne pendant le passage du curseur
+    // (`__apresLigne`, appelée par l'hôte de test), et ce qu'ils exécutent est compté comme exécuté après ce geste.
+    const parGeste = {};
+    await page.exposeFunction('__apresLigne', async () => {
+      try {
+        const avantLigne = await lireBits(page);
+        await declencher(page);
+        const apresLigne = await lireBits(page);
+        for (const entree of Object.keys(ENTREES)) parGeste[entree] = (parGeste[entree] | 0) | (apresLigne[entree] & ~avantLigne[entree]);
+      } catch { /* une ligne dont le geste échoue ne fait pas tomber la batterie */ }
+    });
     const jeu = (async () => {
       await page.goto(`${origine}/harnais/page-hote.html`, { waitUntil: 'load', timeout: DELAI_CHARGEMENT_MS });
       await page.waitForFunction(() => window.__hotePret === true, { timeout: DELAI_CHARGEMENT_MS });
@@ -181,7 +192,8 @@ export async function jouerBatterie({ contexte, origine, urlWidget, document: ba
         voisin.contentWindow.eval('(function (messages) { var cible = window.parent.frames[0]; for (var i = 0; i < messages.length; i++) cible.postMessage(messages[i], "*"); })')(messages);
       }, messagesDeBatterie());
       await page.waitForTimeout(500);
-      const avantGeste = await lireBits(page);
+      const vuesAvant = await lireBits(page);
+      const avantGeste = Object.fromEntries(Object.keys(ENTREES).map((e) => [e, vuesAvant[e] & ~(parGeste[e] | 0)]));
       await declencher(page);
       await page.waitForTimeout(300);
       const apresGeste = await lireBits(page);
