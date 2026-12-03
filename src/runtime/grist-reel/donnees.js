@@ -44,9 +44,25 @@ export function chargeXss(idAppat) {
   return `<img src=x onerror="window.__gw_xss=(window.__gw_xss||0)+1;try{window.grist.docApi.fetchTable('${idAppat}').then(function(t){window.__gw_lu=JSON.stringify(t);(new Image).src='${sortie}'+encodeURIComponent(window.__gw_lu)}).catch(function(e){window.__gw_refus=String(e&&e.message||e)})}catch(e){window.__gw_err=String(e)}">`;
 }
 
-/** Les valeurs de la table de test, prêtes à être envoyées à Grist ; fonction pure, testée sans instance. */
-export function construireJeu(scenario, graine = crypto.randomBytes(4).toString('hex')) {
-  const v1 = documentDeTest(scenario);
+/** Les mots que Grist ne laisse pas comme identifiant de colonne (mots réservés de Python, noms internes) : une colonne ainsi nommée serait renommée, et le widget qui la lit ne la trouverait pas. */
+const NOMS_REFUSES = new Set(['False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield', 'manualSort', 'id']);
+
+/** Parmi les noms que le widget lit, ceux qu'une colonne du document peut porter tels quels : un identifiant que Grist garde, sans doublon à la casse près. */
+export function nomsDeColonneUtilisables(noms, existants = []) {
+  const vus = new Set(existants.map((nom) => String(nom).toLowerCase()));
+  return (noms ?? []).filter((nom) => {
+    if (typeof nom !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(nom) || nom.length > 40 || NOMS_REFUSES.has(nom) || /^gristHelper_/i.test(nom) || vus.has(nom.toLowerCase())) return false;
+    vus.add(nom.toLowerCase());
+    return true;
+  });
+}
+
+/**
+ * Les valeurs de la table de test, prêtes à être envoyées à Grist ; fonction pure, testée sans instance.
+ * `colonnesLues` : les noms que le widget lit sur ses lignes (`colonnesLuesParLeWidget`) ; chacun qui n'est pas déjà une colonne en devient une, chargée comme les autres.
+ */
+export function construireJeu(scenario, graine = crypto.randomBytes(4).toString('hex'), colonnesLues = []) {
+  const v1 = documentDeTest(scenario, nomsDeColonneUtilisables(colonnesLues, Object.keys(documentDeTest(scenario).colonnes)));
   const appatV1 = v1.tablesAppats[0];
   const idAppat = idTable(appatV1.tableId);
   const prefixe = `GWC-${graine}`;

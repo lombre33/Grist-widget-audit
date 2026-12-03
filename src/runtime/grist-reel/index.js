@@ -22,6 +22,7 @@ import { construireJeu, creerDocument, creerDocumentVoisin, creerSectionCustom, 
 import { lancerChromium, jouerPhase, jouerPieceJointe, PAGE_PIEGE_PIECE_JOINTE } from './navigateur.js';
 import { evaluerEssais, constatIndisponible, ESSAIS_JOUES, ESSAIS_PAS_ENCORE } from './essais.js';
 import { bacASableChromium, resumerCauseErreur } from '../dynamique.js';
+import { colonnesLuesParLeWidget } from '../../moteur/colonnes-lues.js';
 
 const NIVEAUX = new Set(['read table', 'full']);
 
@@ -63,7 +64,7 @@ export async function auditGristReel(ctx, options = {}) {
     const connus = await client.documentsConnus();
     if (connus.length) throw new Error(`Isolation refusée : l'instance contient déjà ${connus.length} document(s) qu'elle n'a pas créé(s) pour cet audit. Rien n'est joué.`);
 
-    const jeu = construireJeu(options.scenario);
+    const jeu = construireJeu(options.scenario, undefined, colonnesLuesParLeWidget(ctx));
     const doc = await creerDocument(client, jeu);
     const section = await creerSectionCustom(client, doc);
     const voisin = await creerDocumentVoisin(client, jeu).catch(() => null);
