@@ -31,6 +31,8 @@
     await new Promise((r) => setTimeout(r, 900));
     await hote.notifierChangement();
     await new Promise((r) => setTimeout(r, 900));
+    await hote.parcourirCurseur();
+    await new Promise((r) => setTimeout(r, 300));
     window.__hoteJournal = hote.journal;
     window.__hotePret = true;
   })().catch((e) => { window.__hoteErreur = String(e && e.stack || e); window.__hotePret = true; });

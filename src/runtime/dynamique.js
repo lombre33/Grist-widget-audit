@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { demarrerServeur } from './serveur.js';
 import { constat } from '../moteur/modele.js';
+import { colonnesLuesParLeWidget } from '../moteur/colonnes-lues.js';
 import { analyserAccesAppat } from '../regles/d-perimetre.js';
 import { estGrist, documentGristVise } from '../contexte/hotes-grist.js';
 import { jouerBatterie, constatsBatterie } from './batterie-attaque.js';
@@ -524,7 +525,25 @@ function tableAppat() {
   };
 }
 
-export function documentDeTest(scenario) {
+/**
+ * Le document de test, plus une colonne par nom que le widget lit (`colonnesLues`, voir moteur/colonnes-lues.js) quand le document n'a pas déjà une colonne de ce nom : chacune porte la charge
+ * de la sonde XSS sur chaque ligne. Sans elle, un widget qui affiche `r.Message` ne reçoit rien d'une colonne `Nom` et la charge ne l'atteint jamais ; c'est le cas d'un champ de formulaire public
+ * dont le texte vient s'afficher dans le widget. `modeleTexte` et `modeleListe` sont ce que l'hôte simulé donne aux colonnes que le widget déclare lui-même (`columns` de `grist.ready`).
+ */
+export function documentDeTest(scenario, colonnesLues = []) {
+  const doc = documentDeBase(scenario);
+  const lignes = Math.max(1, ...Object.values(doc.colonnes).map((c) => (Array.isArray(c) ? c.length : 1)));
+  const ajoutees = {};
+  for (const nom of colonnesLues) if (!Object.hasOwn(doc.colonnes, nom) && !Object.hasOwn(Object.prototype, nom)) ajoutees[nom] = Array.from({ length: lignes }, () => CHARGE_XSS);
+  return {
+    ...doc,
+    colonnes: { ...doc.colonnes, ...ajoutees },
+    modeleTexte: Array.from({ length: lignes }, () => CHARGE_XSS),
+    modeleListe: Array.from({ length: lignes }, () => ['L', CHARGE_XSS]),
+  };
+}
+
+function documentDeBase(scenario) {
   if (!scenario) {
     return {
       tableId: 'Contacts',
@@ -613,6 +632,8 @@ export async function auditDynamique(ctx, options = {}) {
   }
 
   const constats = [];
+  // Les noms que le widget lit sur ses enregistrements : le document de test les porte (voir `documentDeTest`).
+  const colonnesLues = colonnesLuesParLeWidget(ctx);
   // `requetesClic` : ce que les clics ont fait partir (même lecture que `requetes`) ; `navigationsClic` : une page ouverte ou une fenêtre changée d'adresse par un clic, à la manière d'un lien ;
   // `consolesClic` et `erreursPageClic` : ce que les clics ont écrit, que l'audit ne juge pas (le harnais n'est pas un vrai Grist, un bouton peut y échouer sans que le widget soit défaillant).
   const brut = {
@@ -708,7 +729,16 @@ export async function auditDynamique(ctx, options = {}) {
         return /(^|\/)grist-plugin-api\.js$/.test(u.pathname) && (u.origin !== origine || apiServie.has(u.pathname));
       } catch { return false; }
     };
-    page.on('console', (m) => (phaseClic ? brut.consolesClic : brut.consoles).push({ type: m.type(), texte: m.text().slice(0, 500), ...(venantDeLApiGrist(m) ? { apiGrist: true } : {}) }));
+    // Une ressource que le navigateur n'a pas trouvée à cause d'une charge de l'audit n'est pas une erreur du widget : la charge `<img src=x …>` rendue en HTML fait chercher l'image `x` à côté de la page, et la
+    // charge donnée à un widget qui en fait une adresse d'image (`img.src = cellule`) fait chercher une « adresse » faite de la charge. Les deux se reconnaissent à l'adresse demandée.
+    const venantDeLaCharge = (m) => {
+      try {
+        if (!/^Failed to load resource/.test(m.text())) return false;
+        const u = new URL(m.location().url);
+        return u.origin === origine && (u.pathname.endsWith('/x') || /__poc_/.test(decodeURIComponent(u.pathname + u.search)));
+      } catch { return false; }
+    };
+    page.on('console', (m) => (phaseClic ? brut.consolesClic : brut.consoles).push({ type: m.type(), texte: m.text().slice(0, 500), ...(venantDeLApiGrist(m) ? { apiGrist: true } : {}), ...(venantDeLaCharge(m) ? { charge: true } : {}) }));
     page.on('pageerror', (e) => (phaseClic ? brut.erreursPageClic : brut.erreursPage).push(String(e?.message ?? e).slice(0, 500)));
 
     // Interception réseau : voir l'en-tête du module pour la justification.
@@ -786,7 +816,7 @@ export async function auditDynamique(ctx, options = {}) {
       window.__CONFIG_DOC__ = doc;
       window.__WIDGET_URL__ = widgetUrl;
       window.__REGLAGE__ = { niveauAccorde: 'full' };
-    }, { doc: documentDeTest(options.scenario), widgetUrl: `${origine}/widget/${entree}` });
+    }, { doc: documentDeTest(options.scenario, colonnesLues), widgetUrl: `${origine}/widget/${entree}` });
 
     // L'ensemble chargement + évaluations + a11y est couru contre un délai
     // global : `goto` et `waitForFunction` ont chacun leur propre timeout,
@@ -886,7 +916,7 @@ export async function auditDynamique(ctx, options = {}) {
 
     // La batterie de charges d'attaque (D-XSS-02/03) : une page à part, une fois le scénario et ses constats faits, jamais quand le widget n'a pas été chargé ou a bloqué le navigateur.
     if (!delaiDepasse && !brut.erreurHote && brut.journalHote) {
-      constats.push(...constatsBatterie(await jouerBatterie({ contexte, origine, urlWidget: `${origine}/widget/${entree}`, document: documentDeTest(options.scenario), brut })));
+      constats.push(...constatsBatterie(await jouerBatterie({ contexte, origine, urlWidget: `${origine}/widget/${entree}`, document: documentDeTest(options.scenario, colonnesLues), brut })));
     }
 
   } catch (e) {
@@ -1092,7 +1122,7 @@ const MOTIF_ERREUR_IMPORT_NEUTRALISE = /Failed to load module script|net::ERR_FA
 function constatsConsole(consoles, erreursPage, nbRequetesNeutralisees) {
   const constats = [];
   // Les erreurs que l'API officielle de Grist produit elle-même (ex. son thème injecté refusé par la CSP `style-src 'self'` d'un widget bien conçu) ne sont pas celles du widget.
-  const toutesErreurs = consoles.filter((c) => c.type === 'error' && !c.apiGrist);
+  const toutesErreurs = consoles.filter((c) => c.type === 'error' && !c.apiGrist && !c.charge);
   // Une requête vers un domaine tiers est neutralisée pendant l'audit (voir
   // en-tête du module) : un widget qui importe un module ES depuis un CDN
   // voit alors cet import échouer, ce qui est un artefact du bac à sable,

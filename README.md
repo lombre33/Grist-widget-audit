@@ -230,7 +230,12 @@ soit le scénario fourni : la personnaliser sert à tester avec des données
 représentatives, pas à retirer cette vérification.
 Une batterie de 19 charges d'attaque (`D-XSS-02`, `D-XSS-03`) est ensuite jouée sur une page à part : elle essaie les contextes
 que la charge simple ne couvre pas (attribut, lien `javascript:`, Markdown, gabarit…) par les cellules, les noms de colonnes,
-les options du widget, l'adresse et un message ; un scénario avec les colonnes du widget l'aide à les atteindre.
+les options du widget, l'adresse et un message.
+Le document de test porte, en plus de ses colonnes, une colonne par nom que le widget lit sur ses lignes (`r.Message`, `r['Date']`)
+et par colonne qu'il déclare (`columns` de `grist.ready`, que l'hôte de test lie à la colonne du même nom), chacune remplie de la
+charge ; le curseur passe sur chaque ligne, pour qu'un widget qui affiche la ligne sous le curseur (`grist.onRecord`) la reçoive.
+Une charge posée par n'importe quelle colonne qu'il affiche l'atteint donc sans scénario ; un scénario reste utile pour des valeurs
+de forme précise.
 
 ## Interface web locale
 

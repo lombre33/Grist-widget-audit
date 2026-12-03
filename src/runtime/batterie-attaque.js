@@ -96,6 +96,9 @@ export function documentDeBatterie(base) {
   return {
     ...base,
     colonnes,
+    // Ce que l'hôte simulé donne aux colonnes que le widget déclare lui-même (`columns` de `grist.ready`) : les charges de la batterie.
+    modeleTexte: colonnes._GwauditBatterie,
+    modeleListe: colonnes._GwauditBatterieListe,
     options: { ...(base.options ?? {}), ...Object.fromEntries(parCles(CLES_OPTIONS, 'options')) },
   };
 }

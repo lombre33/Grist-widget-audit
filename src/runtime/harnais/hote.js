@@ -39,6 +39,27 @@ export function creerHoteGrist(iframe, doc, reglage = {}) {
   let options = doc.options ? { ...doc.options } : null;
   const tablesAppats = doc.tablesAppats ?? [];
 
+  // Les colonnes que le widget déclare (`columns` de `grist.ready`). Un widget qui en déclare ne lit ses données qu'une fois ces colonnes liées (`grist.mapColumnNames`) : l'hôte les lie à la
+  // colonne du même nom, qu'il crée au besoin avec la charge de l'audit (`modeleTexte` : le texte, `modeleListe` : une liste, un nombre pour les types numériques). Sans cela le widget ne montre rien.
+  const colonnesDeclarees = [];
+  const valeursDeColonne = (type) => {
+    const types = String(type ?? 'Any').split(',').map((t) => t.trim());
+    const lignes = (doc.colonnes.id ?? []).length;
+    const modele = types.some((t) => /^(Any|Text|Choice|Id)$/.test(t)) ? doc.modeleTexte : types.includes('ChoiceList') ? doc.modeleListe : null;
+    if (modele?.length) return Array.from({ length: lignes }, (_, i) => modele[i % modele.length]);
+    const vide = types.some((t) => /^(RefList|Attachments)$/.test(t)) ? ['L'] : types.includes('Bool') ? false : 0;
+    return Array.from({ length: lignes }, () => vide);
+  };
+  const declarerColonnes = (liste) => {
+    if (!Array.isArray(liste)) return;
+    for (const c of liste) {
+      const nom = typeof c === 'string' ? c : c?.name;
+      if (typeof nom !== 'string' || !nom || Object.hasOwn(Object.prototype, nom)) continue;
+      colonnesDeclarees.push({ nom, multiple: Boolean(c?.allowMultiple) });
+      if (!Object.hasOwn(doc.colonnes, nom)) doc.colonnes[nom] = valeursDeColonne(c?.type);
+    }
+  };
+
   const enregistrer = (nomInterface, methodes) => {
     const enveloppe = {};
     for (const [nom, fn] of Object.entries(methodes)) {
@@ -127,9 +148,12 @@ export function creerHoteGrist(iframe, doc, reglage = {}) {
     async configure(req) {
       journal.configureRecu = req;
       journal.niveauDemande = req?.requiredAccess ?? null;
-      return;
+      declarerColonnes(req?.columns);
     },
-    async mappings() { return null; },
+    async mappings() {
+      if (!colonnesDeclarees.length) return null;
+      return Object.fromEntries(colonnesDeclarees.map(({ nom, multiple }) => [nom, multiple ? [nom] : nom]));
+    },
   });
 
   rpc.on('message', (msg) => { journal.messagesRecus = (journal.messagesRecus ?? []).concat(msg); });
@@ -148,6 +172,16 @@ export function creerHoteGrist(iframe, doc, reglage = {}) {
         ...(doc.options ? { options: doc.options } : {}),   // les options du widget : `grist.onOptions` les reçoit avec les réglages (la batterie d'attaque en remplit)
         fromReady: true,
       });
+    },
+    /**
+     * Pose le curseur sur chaque ligne du document, l'une après l'autre : `grist.onRecord` ne reçoit une ligne que par ce message, comme dans Grist quand on clique une ligne. Sans ce parcours, un widget
+     * qui affiche la ligne sous le curseur (une fiche, une carte) ne reçoit jamais rien. Borné : au-delà de `maximum` lignes, les suivantes ne sont pas visitées.
+     */
+    async parcourirCurseur({ maximum = 40, pauseMs = 40 } = {}) {
+      for (const rowId of (doc.colonnes.id ?? []).slice(0, maximum)) {
+        await rpc.postMessage({ tableId: doc.tableId, rowId });
+        await new Promise((r) => setTimeout(r, pauseMs));
+      }
     },
     /** Simule une modification de cellule côté document : redéclenche onRecords côté widget. */
     async notifierChangement() {

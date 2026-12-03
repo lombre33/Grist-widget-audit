@@ -431,6 +431,15 @@ lui-même. Concrètement :
   `GWAUDIT_DELAI_CLICS_MS`) : un gestionnaire qui occupe le navigateur l'arrête, sans D-TIMEOUT-01 (le scénario était fini), et D-RESEAU-00 dit
   alors que les clics ne sont pas allés au bout. D-RESEAU-00 dit toujours ce qui a été actionné, jamais plus.
 
+- Le **document de test** porte les colonnes que le widget lit, pas seulement celles de l'hôte (`Nom`, `Email`, `Montant`, `Commentaire`) : une colonne par nom
+  qu'il lit sur ses lignes (propriété ou clé, jamais un appel, une écriture ou un objet du navigateur), et par colonne qu'il déclare avec `columns`
+  (l'hôte la lie à la colonne du même nom, comme le ferait la personne dans le panneau de création). Chacune porte la charge sur chaque ligne.
+  Le curseur passe sur chaque ligne (40 au plus) : un widget qui n'affiche que la ligne sous le curseur (`grist.onRecord`) la reçoit. Sans cela,
+  une charge posée dans le champ d'un formulaire public n'atteignait un widget que s'il lisait `Nom` ou `Commentaire` par `onRecords`.
+  Les charges qui attendent un geste ne sont jouées que sur la dernière ligne présentée à un widget qui n'en montre qu'une.
+  Une erreur du navigateur qui désigne une adresse faite de la charge (l'image `x` introuvable, une cellule donnée à `img.src`) n'est pas mise
+  sur le compte du widget.
+
 - Une fois le scénario fini et ses constats faits, une **batterie de charges d'attaque** est jouée sur une page à part du même
   Chromium, sous la même neutralisation du réseau (D-XSS-02, D-XSS-03). La sonde de D-XSS-01 n'essaie qu'une charge, la balise
   `<img onerror>`, dans une cellule ; la batterie en essaie 19, une par contexte où une valeur peut atterrir (texte HTML, valeur
@@ -442,8 +451,8 @@ lui-même. Concrètement :
   constat dit si la charge s'est exécutée à l'affichage ou après le geste simulé. Une exécution par une cellule, un nom de colonne ou une
   option est critique et bloquante (une autre personne que celle qui ouvre le widget peut la provoquer) ; par un message seul, majeure ;
   par l'adresse seule, mineure (seule la personne qui installe le widget la choisit). Une batterie sans exécution est une information
-  (D-XSS-03) qui dit ce qui a été joué : ce n'est pas une preuve d'absence, le widget peut n'afficher que d'autres colonnes ou lire d'autres
-  clés d'options que celles essayées (un scénario avec ses colonnes, `--scenario`, aide la batterie à les atteindre). Ce que la batterie
+  (D-XSS-03) qui dit ce qui a été joué : ce n'est pas une preuve d'absence, le widget peut lire d'autres clés d'options que celles essayées
+  ou ne lire ses données que par un chemin que l'hôte de test ne rejoue pas. Ce que la batterie
   provoque (une requête déclenchée par un clic sur une charge) n'entre pas dans les constats réseau du scénario.
 
 Ce n'est **pas** une instance Grist : pas de moteur de calcul, pas de vraie
