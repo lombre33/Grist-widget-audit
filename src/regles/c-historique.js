@@ -104,14 +104,17 @@ const nonLu = (cause) => constat({
 
 export function analyserHistorique(ctx) {
   const racine = ctx.racine;
-  if (!racine || !fs.existsSync(path.join(racine, '.git'))) return []; // pas un dépôt Git : pas d'historique
+  // `sousDossierDeDepot` : l'audit porte sur un dossier d'un dépôt cloné (lien …/tree/<branche>/<dossier>). Git y lit l'historique de ce dossier seul, chemins relatifs à lui :
+  // le secret d'un autre dossier du dépôt n'est pas celui de ce widget.
+  const sousDossier = ctx.sousDossierDeDepot === true;
+  if (!racine || (!sousDossier && !fs.existsSync(path.join(racine, '.git')))) return []; // pas un dépôt Git : pas d'historique
 
   const profondeur = git(racine, ['rev-parse', '--is-shallow-repository'], { timeout: 15_000 });
   if (profondeur.error?.code === 'ENOENT') return [nonLu("git n'est pas installé sur ce poste.")];
   if (profondeur.status !== 0) return [nonLu('git a refusé de lire le dépôt (propriétaire différent, dépôt abîmé).')];
   if (profondeur.stdout.trim() === 'true') return [nonLu("le dépôt est peu profond (un clone `--depth` ne garde que les derniers commits) : l'historique a été coupé à son clonage.")];
 
-  const lecture = git(racine, ['log', '--all', '--no-color', '--no-textconv', '--no-ext-diff', '--no-renames', '--diff-filter=AM', '-p', '-U0', '--format=@@COMMIT %H'], { timeout: DELAI_DE_LECTURE, maxBuffer: OCTETS_LUS });
+  const lecture = git(racine, ['log', '--all', '--no-color', '--no-textconv', '--no-ext-diff', '--no-renames', '--diff-filter=AM', '-p', '-U0', '--format=@@COMMIT %H', ...(sousDossier ? ['--relative', '--', '.'] : [])], { timeout: DELAI_DE_LECTURE, maxBuffer: OCTETS_LUS });
   const coupe = lecture.error?.code === 'ETIMEDOUT' ? `le délai de ${DELAI_DE_LECTURE / 1000} secondes est dépassé` : lecture.error?.code === 'ENOBUFS' ? `la taille lue dépasse ${OCTETS_LUS / 1024 / 1024} Mio` : null;
   if (lecture.error && !coupe) return [nonLu("git n'a pas pu lire l'historique.")];
   if (!coupe && lecture.status !== 0) return [nonLu('git a échoué en lisant l\'historique.')];

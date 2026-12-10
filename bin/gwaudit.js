@@ -6,6 +6,9 @@
  * Usage :
  *   gwaudit <chemin-ou-url-du-widget> [options]
  *
+ * La cible est un dossier local, l'adresse d'un dépôt (https://… ou git@…), ou le lien d'un dossier d'un dépôt GitHub
+ * (https://github.com/<compte>/<dépôt>/tree/<branche>/<dossier> : le dépôt est cloné à cette branche, seul ce dossier est audité).
+ *
  * Options :
  *   --sans-dynamique     n'exécute que l'analyse statique (axes A, B, C, E, F)
  *   --grist-reel         joue en plus le widget contre un vrai Grist (Grist Desktop, installé et lancé tout seul
@@ -58,6 +61,7 @@ import { demarrerInterface } from '../src/interface/serveur.js';
 import { empreinteDuDepot, constatEmpreinte, comparerEmpreintes } from '../src/regles/e-empreinte.js';
 import { neutraliser } from '../src/moteur/texte-du-widget.js';
 import { chainesDAttaque } from '../src/moteur/chaines.js';
+import { LienRefuse, lireLienDeDossier, clonerLeDossier, expliquerEchecClonage } from '../src/contexte/lien-dossier.js';
 
 const RACINE_OUTIL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(RACINE_OUTIL, 'package.json'), 'utf8')).version;
@@ -99,7 +103,7 @@ async function main() {
     process.exit((flag('aide') || flag('help')) ? 0 : 1);
   }
 
-  const { racine, temporaire, identite } = await resoudreCible(cible);
+  const { racine, temporaire, identite, purge, sousDossier, parents } = await resoudreCible(cible);
   try {
     const nomDepot = identite;
     const dossierSortie = path.resolve(valeur('sortie', `./rapport-${nomDepot}`));
@@ -107,6 +111,10 @@ async function main() {
 
     console.error(`→ Inventaire du dépôt : ${racine}`);
     const ctx = construireContexte(racine);
+    if (sousDossier) { // le dossier est dans un clone : C-SECRET-02 lit l'historique de ce dossier, la licence du dépôt vaut pour lui
+      ctx.sousDossierDeDepot = true;
+      ctx.dossiersParents = parents;
+    }
     console.error(`  ${ctx.fichiers.length} fichier(s), ${ctx.surface.size} dans la surface exécutée, point(s) d'entrée : ${ctx.entrees.join(', ') || '(aucun)'}`);
     if (ctx.tronque) {
       console.error(`  ⚠ Inventaire tronqué (dépôt anormalement volumineux) : ${raisonsDeTroncature(ctx.tronque).join(', ')} — le rapport porte sur une partie du dépôt seulement.`);
@@ -180,7 +188,7 @@ async function main() {
   } finally {
     // La cible clonée est temporaire par construction (mkdtempSync) : rien ne
     // doit en survivre à l'exécution, succès ou erreur confondus.
-    if (temporaire) fs.rmSync(racine, { recursive: true, force: true });
+    if (temporaire) fs.rmSync(purge ?? racine, { recursive: true, force: true });
   }
 }
 
@@ -296,7 +304,7 @@ async function verifierEmpreinte(argv) {
     process.exitCode = 1;
     return;
   }
-  const { racine, temporaire } = await resoudreCible(cible, { historique: false });
+  const { racine, temporaire, purge } = await resoudreCible(cible, { historique: false });
   try {
     const aujourdhui = empreinteDuDepot(racine);
     const ecart = comparerEmpreintes(preuve, aujourdhui);
@@ -316,16 +324,29 @@ async function verifierEmpreinte(argv) {
     if (ecart.partiel) console.log("Liste partielle : le dépôt compte plus de fichiers que le rapport n'en détaille.");
     console.log("Le rapport ne vaut plus pour ce contenu : relancer l'audit.");
   } finally {
-    if (temporaire) fs.rmSync(racine, { recursive: true, force: true });
+    if (temporaire) fs.rmSync(purge ?? racine, { recursive: true, force: true });
   }
 }
 
-/** Résout la cible en chemin local à auditer, et indique si ce chemin est un clone temporaire à purger après usage. */
+/**
+ * Résout la cible en chemin local à auditer, et indique si ce chemin est un clone temporaire à purger après usage.
+ * `purge` : le dossier à supprimer quand l'audit finit (le clone, dont `racine` n'est parfois qu'un sous-dossier) ; `sousDossier` : `racine` est un dossier
+ * d'un dépôt cloné (lien …/tree/<branche>/<dossier>), non la racine du clone.
+ */
 async function resoudreCible(cible, { historique = true } = {}) {
   if (!/^(https?:\/\/|git@)/.test(cible)) {
     const abs = path.resolve(cible);
     if (!fs.existsSync(abs)) throw new CibleRefusee(`chemin introuvable : ${abs}`);
     return { racine: abs, temporaire: false, identite: path.basename(abs.replace(/\/$/, '')) };
+  }
+
+  // Un lien de dossier GitHub (…/tree/<branche>/<dossier>) : git ne le connaît pas comme dépôt. Lu avant la validation de l'hôte, qui porte sur le lien entier.
+  let lien = null;
+  try {
+    lien = lireLienDeDossier(cible);
+  } catch (e) {
+    if (e instanceof LienRefuse) throw new CibleRefusee(e.message);
+    throw e;
   }
 
   await validerHoteClone(cible);
@@ -336,6 +357,24 @@ async function resoudreCible(cible, { historique = true } = {}) {
   // l'outil peut être en lecture seule, et rien du dépôt audité ne doit s'y poser.
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'gwaudit-clone-'));
   console.error(`→ Clonage de ${cible}…`);
+
+  if (lien) {
+    let clone;
+    try {
+      clone = clonerLeDossier(lien, dest);
+    } catch (e) {
+      fs.rmSync(dest, { recursive: true, force: true });
+      if (e instanceof LienRefuse) throw new CibleRefusee(e.message);
+      throw e;
+    }
+    const dossier = clone.chemin.join('/');
+    console.error(`  Branche « ${neutraliser(clone.branche)} »${dossier ? `, dossier « ${neutraliser(dossier)} » : seul ce dossier est audité.` : ' : tout le dépôt est audité.'}`);
+    if (historique) completerLHistorique(dest);
+    // Le nom du rapport vient d'un segment du lien : ramené à des caractères sûrs pour un nom de dossier.
+    const nom = (clone.chemin.at(-1) ?? '').replace(/[^\p{L}\p{N}._-]+/gu, '_').replace(/^\.+/, '');
+    return { racine: clone.racine, temporaire: true, purge: dest, sousDossier: clone.chemin.length > 0, parents: clone.parents, identite: nom || identiteDepuisUrl(lien.depot) };
+  }
+
   try {
     // La sortie d'erreur de git est captée pour pouvoir dire pourquoi le clonage
     // a échoué (un dépôt introuvable ou refusé n'est pas une panne de l'outil) ;
@@ -371,14 +410,6 @@ function completerLHistorique(dest) {
 
 /** Erreur attribuable à la cible (refusée, injoignable, chemin faux) et non à l'outil : sortie nette, sans pile, code 4. */
 class CibleRefusee extends Error {}
-
-/** Pourquoi `git clone` a échoué, dit sans la pile de Node : délai, ou dernières lignes de git. */
-function expliquerEchecClonage(cible, e) {
-  const sortieGit = String(e?.stderr ?? '').replace(/\x1b\[[0-9;]*m/g, '').trim();
-  const dernieres = sortieGit.split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).join(' | ');
-  if (e?.killed || e?.signal === 'SIGTERM' || e?.code === 'ETIMEDOUT') return `le clonage de ${cible} n'a pas abouti dans le délai de 120 s.`;
-  return `le clonage de ${cible} a échoué (git a rendu le code ${e?.status ?? 'inconnu'})${dernieres ? ` : ${dernieres}` : ''}`;
-}
 
 /** Dernier segment significatif de l'URL (nom de dépôt), pour nommer le rapport et l'identifier — pas le nom du dossier temporaire de clone, qui n'a aucun sens pour l'utilisateur. */
 function identiteDepuisUrl(cible) {

@@ -232,7 +232,7 @@ const PAGE_ACCUEIL = `<!doctype html>
 </head>
 <body>
 <h1>Audit d'un widget Grist</h1>
-<p class="aide">Lien du dépôt à auditer (GitHub, GitLab… — <code>https://</code> ou <code>git@</code>).</p>
+<p class="aide">Lien du dépôt à auditer (GitHub, GitLab… — <code>https://</code> ou <code>git@</code>). Pour un seul dossier d'un dépôt GitHub : le lien de sa page (<code>https://github.com/…/tree/main/mon-dossier</code>).</p>
 <form id="form-audit">
   <input type="url" id="cible" name="cible" placeholder="https://github.com/…/mon-widget" required>
   <label class="option"><input type="checkbox" id="grist-reel" name="grist-reel"> Ajouter les essais contre un Grist réel</label>

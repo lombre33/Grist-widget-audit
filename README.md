@@ -128,7 +128,16 @@ aucune configuration supplémentaire n'est nécessaire. Pour retirer le lien :
 ```powershell
 node bin/gwaudit.js /chemin/vers/mon-widget
 node bin/gwaudit.js https://github.com/quelquun/grist-widget-exemple
+node bin/gwaudit.js https://github.com/quelquun/recueil-de-widgets/tree/main/projects/mon-widget
 ```
+
+Le dernier lien est celui de la page d'un dossier sur GitHub (`…/tree/<branche>/<dossier>`) : l'outil clone le dépôt à cette
+branche (un seul commit) et n'audite que ce dossier, y compris pour l'historique Git (C-SECRET-02). Une branche dont le nom
+contient des `/` est reconnue (la plus longue qui existe vraiment gagne) ; un dossier absent de la branche est dit, avec les
+dossiers qui existent. Les liens vers un commit (`…/tree/<empreinte>/…`) ne sont pas pris en charge : donner celui de la branche.
+Le dossier est audité seul : un fichier qu'il lirait ailleurs dans le dépôt (`../commun/lib.js`) n'est pas lu. Deux exceptions voulues : la
+licence à la racine du dépôt (ou dans un dossier qui contient le dossier audité) compte pour lui, comme pour tout recueil de
+widgets ; et le README, lui, doit être dans le dossier du widget.
 
 (ou `gwaudit /chemin/vers/mon-widget` après `npm link`, voir ci-dessus.)
 

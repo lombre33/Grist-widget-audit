@@ -393,6 +393,35 @@ const placeDe = (nom, texte) => { const i = texte.search(nom); return i === -1 ?
 /** Les fichiers dont le texte est lu d'abord, puis l'ordre des noms. */
 const rangDeLicence = (f) => (estLu(f) ? 0 : 1);
 
+const LICENCE_LUE_MAX = 1024 * 1024;
+const LICENCE_EN_TEXTE = /^(?:[^.]*|.*\.(?:md|markdown|txt|rst))$/i;
+const parNom = (a, b) => (a.chemin < b.chemin ? -1 : a.chemin > b.chemin ? 1 : 0);
+
+/**
+ * L'audit porte sur un dossier d'un dépôt cloné (lien …/tree/<branche>/<dossier>, `ctx.dossiersParents`) qui n'a pas de licence à lui : la licence d'un
+ * recueil de widgets est à la racine du dépôt, et vaut pour chaque dossier. Le plus proche des dossiers qui contiennent le dossier audité l'emporte ; son texte
+ * est lu comme celui de l'inventaire (texte seulement, borné). Un dossier de dépôt est une donnée hostile : seuls des fichiers ordinaires sont lus.
+ */
+function licenceDesDossiersParents(ctx) {
+  for (const dossier of ctx.dossiersParents ?? []) {
+    let noms;
+    try { noms = fs.readdirSync(dossier); } catch { continue; }
+    const trouves = [];
+    for (const nom of noms.filter((n) => NOM_DE_LICENCE.test(n))) {
+      const abs = path.join(dossier, nom);
+      try {
+        const st = fs.lstatSync(abs);
+        if (!st.isFile()) continue;
+        const chemin = path.relative(ctx.racine, abs).split(path.sep).join('/');
+        const lisible = LICENCE_EN_TEXTE.test(nom) && st.size <= LICENCE_LUE_MAX;
+        trouves.push({ chemin, taille: st.size, contenu: lisible ? fs.readFileSync(abs, 'utf8') : undefined, duDepot: true });
+      } catch { /* illisible : comme absent */ }
+    }
+    if (trouves.length) return trouves.sort((a, b) => rangDeLicence(a) - rangDeLicence(b) || parNom(a, b))[0];
+  }
+  return undefined;
+}
+
 /** Licence du dépôt : condition d'un fork par l'équipe Grist.Gouv. */
 export function analyserLicence(ctx) {
   const constats = [];
@@ -400,12 +429,13 @@ export function analyserLicence(ctx) {
   // `LICENSE` qu'il lit), puis l'ordre des noms (le rang du fichier dans l'inventaire ne décide de rien).
   const licence = ctx.fichiers
     .filter((f) => NOM_DE_LICENCE.test(f.chemin))
-    .sort((a, b) => rangDeLicence(a) - rangDeLicence(b) || (a.chemin < b.chemin ? -1 : a.chemin > b.chemin ? 1 : 0))[0];
+    .sort((a, b) => rangDeLicence(a) - rangDeLicence(b) || parNom(a, b))[0]
+    ?? licenceDesDossiersParents(ctx);
   if (!licence) {
     constats.push(constat({
       regle: 'E-LIC-01', axe: 'E', severite: 'majeur', bloquant: true, confiance: 'certain',
       titre: 'Aucun fichier de licence à la racine',
-      constat: "Le dépôt ne contient pas de fichier LICENSE.",
+      constat: `Le dépôt ne contient pas de fichier LICENSE${ctx.dossiersParents?.length ? ' : ni dans le dossier audité, ni dans les dossiers du dépôt qui le contiennent' : ''}.`,
       impact: "Sans licence explicite, le code reste sous droit d'auteur par défaut : l'équipe Grist.Gouv n'a juridiquement pas le droit de forker le dépôt, ce qui est pourtant le mode d'intégration décrit par le guide (« nous forkons les dépôts que nous jugeons pertinents »). La contribution est inexploitable en l'état.",
       remediation: "Ajouter une licence libre compatible avec l'écosystème Grist (MIT, Apache 2.0) ou avec la doctrine de l'État (EUPL 1.2, recommandée pour le secteur public).",
       referentiels: ['Loi pour une République numérique, art. 9', 'Politique de contribution open source de l\'État', 'EUPL 1.2'],
@@ -424,7 +454,7 @@ export function analyserLicence(ctx) {
       titre: `Licence du dépôt : ${type}`,
       fichier: licence.chemin,
       constat: lue
-        ? `Fichier de licence présent (${Math.round(licence.taille / 1024)} Ko), type détecté : ${type}.`
+        ? `Fichier de licence présent (${Math.round(licence.taille / 1024)} Ko), type détecté : ${type}.${licence.duDepot ? ' Il est dans un dossier du dépôt qui contient le dossier audité : il vaut pour lui.' : ''}`
         : "Fichier de licence présent, dont l'outil n'a pas lu le texte (fichier trop gros, format binaire ou lecture refusée) : son type n'a pas pu être détecté.",
       impact: type === 'GPL/AGPL'
         ? "Licence à effet contaminant : à vérifier avec l'équipe Grist.Gouv avant intégration, elle contraint la redistribution du reste de l'instance."
