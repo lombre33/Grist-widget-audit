@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AXES, constat } from '../src/moteur/modele.js';
+import { validerScenario } from '../src/runtime/scenario.js';
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lire = (...p) => fs.readFileSync(path.join(RACINE, ...p), 'utf8');
@@ -78,4 +79,13 @@ test('les fichiers et les champs que le prompt cite existent', () => {
   for (const v of ['NON CONFORME', 'CONFORME SOUS RÉSERVE', 'CONFORME']) {
     assert.ok(PROMPT.includes(v) && notation.includes(`'${v}'`), `verdict ${v} : absent du prompt ou de la notation`);
   }
+});
+
+test('la simulation est une option éteinte par défaut, et son exemple de scénario est accepté par l\'outil', () => {
+  assert.match(PROMPT, /^- SIMULATION = non\b/m, 'le prompt doit livrer SIMULATION = non');
+  assert.ok(PROMPT.includes('ÉTAPE 2bis. SIMULATION (OPTION'), "l'étape 2bis n'est plus présentée comme une option");
+  const ligne = PROMPT.split('\n').find((l) => l.startsWith('{"tableId"'));
+  assert.ok(ligne, "le prompt n'a plus d'exemple de scénario sur une ligne");
+  const scenario = validerScenario(JSON.parse(ligne));
+  assert.ok(Object.keys(scenario.colonnes).length >= 2);
 });

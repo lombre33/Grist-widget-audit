@@ -342,7 +342,7 @@ En bref :
 
 ## Faire auditer par une IA
 
-`docs/PROMPT-AUDIT-LLM.md` est un prompt à copier-coller dans un assistant IA qui lit des fichiers et lance une commande (Claude Code, par exemple). Il fait trois choses dans cet ordre : l'IA audite le widget **seule**, sur au moins tout ce que l'outil regarde et sur ce qu'un script ne juge pas (ce que le widget doit faire, la logique métier, les flux de données, les menaces propres à Grist) ; elle lance `gwaudit` avec la commande Windows exacte ; elle compare les deux audits et analyse les écarts, les faux constats et les angles morts de chaque côté. `docs/PROMPT-ATTAQUANT-LLM.md` fait chercher les failles plus à fond, en attaquant.
+`docs/PROMPT-AUDIT-LLM.md` est un prompt à copier-coller dans un assistant IA qui lit des fichiers et lance une commande (Claude Code, par exemple). Il fait trois choses dans cet ordre : l'IA audite le widget **seule**, sur au moins tout ce que l'outil regarde et sur ce qu'un script ne juge pas (ce que le widget doit faire, la logique métier, les flux de données, les menaces propres à Grist) ; elle lance `gwaudit` avec la commande Windows exacte ; elle compare les deux audits et analyse les écarts, les faux constats et les angles morts de chaque côté. Une étape facultative, désactivée par défaut (`SIMULATION = oui` dans le prompt), fait en plus rejouer ses pistes par l'outil avec un jeu de données écrit par l'IA, pour voir le widget se comporter dans le bac à sable. `docs/PROMPT-ATTAQUANT-LLM.md` fait chercher les failles plus à fond, en attaquant.
 
 ## Essais contre un Grist réel
 

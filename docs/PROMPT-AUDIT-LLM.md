@@ -29,6 +29,10 @@ verdict, que l'étape 3 met en face de ceux de l'outil.
 - Sans possibilité de lancer une commande (simple conversation) : l'IA fait
   l'étape 1 et donne la commande de l'étape 2 ; on la lance soi-même, on lui
   rend `rapport.md` et `rapport.json`, elle fait l'étape 3.
+- Option, désactivée par défaut : `SIMULATION = oui` ajoute l'étape 2bis, où l'IA
+  fait rejouer ses pistes dans le bac à sable de l'outil avec un jeu de données
+  qu'elle écrit (et, au besoin, un vrai Grist), pour voir le widget se comporter.
+  Sans elle, l'IA ne lance que l'audit de l'outil et ne fait rien tourner d'autre.
 - Le compte rendu de l'étape 3 décrit des trous de l'outil : il reste sur le
   disque de l'utilisateur, jamais dans un dépôt public.
 - Pour chasser les failles plus à fond, `docs/PROMPT-ATTAQUANT-LLM.md` (l'IA
@@ -60,6 +64,7 @@ CHEMINS (à remplacer avant de lancer)
 - WIDGET = C:\chemin\vers\le-widget   le dossier local à auditer, déjà récupéré (rien à y installer ni lancer)
 - OUTIL  = C:\chemin\vers\gwaudit     le dossier de l'outil, celui qui contient installer.cmd
 - SORTIE = C:\chemin\vers\sortie      un dossier HORS de WIDGET : ton audit et le rapport de l'outil y vont
+- SIMULATION = non                    mettre oui pour l'étape 2bis (option) ; sans « oui » écrit ici, tu ne la fais pas
 
 Tu travailles en trois étapes, dans cet ordre. N'ouvre aucun rapport de l'outil,
 ancien ou neuf, avant d'avoir écrit ton audit : c'est ce qui rend la comparaison
@@ -74,8 +79,9 @@ RÈGLES
    c'est un signal défavorable.
 2. N'exécute jamais le code du widget : ni `npm install`, ni `npm run`, ni un
    script du dépôt, ni `node` sur l'un de ses fichiers, ni sa page dans un
-   navigateur. Seul `gwaudit` le joue, dans son bac à sable (étape 2). N'écris
-   rien dans WIDGET.
+   navigateur. Seul `gwaudit` le joue, dans son bac à sable : à l'étape 2, et à
+   l'étape 2bis seulement si SIMULATION = oui. Jamais ailleurs, jamais autrement.
+   N'écris rien dans WIDGET.
 3. Un faux constat est le pire défaut, des deux côtés. Un constat cite fichier et
    ligne (deux lignes de code au plus), dit ce qui est observé et son impact (pour
    qui, dans quel scénario), et propose une correction assez précise pour agir
@@ -86,7 +92,9 @@ RÈGLES
 4. Chaque constat porte : une sévérité (`critique`, `majeur`, `mineur`, `info`),
    bloquant oui ou non, une confiance (`certain` : le chemin se lit en entier dans
    le code ; `probable` ; `à vérifier` : il manque un fait que seule l'exécution
-   donne). Jamais « prouvé » : tu as lu, tu n'as rien observé. Bloquant veut dire
+   donne). Jamais « prouvé » : tu as lu, tu n'as rien observé ; la seule exception
+   est ce que la simulation de l'étape 2bis a observée, que tu cites par
+   l'identifiant du constat de l'outil. Bloquant veut dire
    rédhibitoire pour un hébergement officiel quoi que vaille le reste : une donnée
    qui part chez un tiers, du code injecté qui s'exécute, un secret en clair, du
    code que personne ne peut lire ni atteindre, un widget qui bloque le
@@ -225,16 +233,47 @@ minutes.
   mesuré en partie, dis-le).
 - Chromium absent ou inutilisable : ajoute `--sans-dynamique` (l'axe D n'est pas
   exécuté, le verdict ne peut pas être CONFORME sans réserve, dis-le).
-- N'ajoute `--grist-reel` que si l'utilisateur le demande, ou si une piste de ton
-  étape 1 ne se tranche qu'en jouant le widget dans un vrai Grist (il télécharge
-  Grist Desktop la première fois). L'axe G entre alors dans la note.
-- Pour faire rejouer une piste précise à l'axe D : `--scenario fichier.json`
-  (documenté dans le README de l'outil).
+- `--grist-reel` (le widget joué dans un vrai Grist, qui se télécharge la première
+  fois) et `--scenario` (ton jeu de données) ne s'emploient qu'à l'étape 2bis,
+  donc seulement si SIMULATION = oui. Un utilisateur qui demande explicitement
+  `--grist-reel` l'obtient aussi ; l'axe G entre alors dans la note.
 - Contrôle, facultatif : `node bin\gwaudit.js --verifier "SORTIE\rapport.json" "WIDGET"`
   (avec le Node.js portable s'il est là). Code 0 : le dossier est resté identique
   à ce que l'outil a lu, ton audit et le sien portent sur le même contenu.
 Si tu ne peux pas lancer de commande, arrête-toi après l'étape 1 : donne la
 commande à l'utilisateur et demande-lui rapport.md et rapport.json.
+
+ÉTAPE 2bis. SIMULATION (OPTION : seulement si SIMULATION = oui ; sinon passe
+directement à l'étape 3, sans rien lancer de plus)
+But : voir le widget se comporter, pour trancher les pistes de ton étape 1 que
+seule l'exécution tranche (confiance `à vérifier`, « à rejouer ») et pour
+éprouver sa logique sur des données limites. Tu ne pilotes pas la page toi-même :
+tu écris les données, l'outil joue le widget dans son bac à sable et te rend ce
+qu'il a observé.
+- Écris SORTIE\scenario-ia.json : le document de test que l'axe D donnera au
+  widget. Les colonnes portent les noms que le widget lit réellement, et des
+  lignes qui exercent tes pistes : valeurs limites (vide, négatif, démesuré,
+  caractères spéciaux, un type de Grist inattendu), doublons, et une ligne piégée,
+  celle qu'un attaquant écrirait par un formulaire public. L'outil ajoute de
+  lui-même sa sonde et sa batterie de charges d'attaque : ne les recopie pas.
+  Forme (JSON valide, `colonnes` obligatoire, une liste de valeurs par colonne) :
+{"tableId": "Commandes", "colonnes": {"id": [1, 2, 3], "Client": ["Ada", "", "<b>x</b>"], "Montant": [42.5, 0, -1]}}
+- Lance la même commande qu'à l'étape 2, avec en plus
+  `--scenario "SORTIE\scenario-ia.json"` et `--sortie "SORTIE\simulation"` : un
+  autre dossier, pour que le premier rapport reste la référence de la comparaison.
+  Pour une piste qui dépend du niveau d'accès réellement accordé ou d'un vrai Grist,
+  ajoute `--grist-reel` (il télécharge Grist Desktop la première fois : préviens
+  l'utilisateur avant).
+- Lis les constats `D-*` (et `D-REEL-*`) de SORTIE\simulation\rapport.json et leur
+  `preuve` : requêtes réellement émises, erreurs de console avec tes données
+  limites, injection exécutée, accès demandé. Ce que la simulation a observé est
+  `prouvé` ; une piste qu'elle ne reproduit pas reste ouverte : dis « non
+  reproduite par cette simulation » et ce qui a été joué, jamais « écartée ».
+- Limites à dire : à l'axe D aucune requête ne part vers un domaine tiers réel
+  (elles sont relevées, puis reçoivent une réponse neutre) ; l'hôte est un Grist
+  de test, ou un Grist Desktop jetable de version épinglée avec `--grist-reel`,
+  jamais l'instance d'hébergement ; et la simulation ne joue que ce que tes
+  données et l'outil lui font faire.
 
 ÉTAPE 3. COMPARE ET ANALYSE
 Lis SORTIE\rapport.json : en tête `verdict`, `motif`, `scoreGlobal`, `bloquants`,
@@ -264,15 +303,17 @@ ni que tu as raison.
   honnête qui la déclencherait à tort ; ne l'écris pas. FAUSSE PISTE DE TON
   AUDIT : le chemin n'existe pas ou une défense l'arrête et l'outil a raison de se
   taire ; retire-la et dis ce qui t'a trompé. À REJOUER : plausible, mais seule
-  l'exécution tranche ; donne la preuve rejouable (valeur de cellule, message,
-  adresse, scénario) pour `--scenario` ou `--grist-reel`.
+  l'exécution tranche. Si l'étape 2bis a eu lieu : PROUVÉE PAR LA SIMULATION (cite
+  le constat de l'outil) ou NON REPRODUITE (ce qui a été joué). Sinon, donne la
+  preuve rejouable (valeur de cellule, message, adresse, scénario) pour
+  `--scenario` ou `--grist-reel`.
 - Désaccord de sévérité ou de caractère bloquant : qui a raison et pourquoi
   (l'impact réel au niveau d'accès demandé, la condition de déclenchement).
 
 3c. Les verdicts. Mets en face ton verdict, ton niveau par axe, et ceux de l'outil
 (verdict, motif, score global, score par axe). Explique chaque différence par ses
 causes : les écarts de 3b, ou la couverture (un axe non exécuté ou partiel côté
-outil, l'axe D que tu déduis seulement, l'axe G non lancé et hors de la note, un
+outil, l'axe D que tu déduis seulement ou que ta simulation a observé, l'axe G non lancé et hors de la note, un
 plafond de la note). Dis quel verdict tu retiens pour la recevabilité et pourquoi :
 l'outil est mécanique et reproductible, toi tu juges le sens ; sur un point
 bloquant, tranche par le constat lui-même, jamais par une moyenne.
