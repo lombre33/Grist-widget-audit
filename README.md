@@ -13,6 +13,38 @@ en quelques secondes sur un widget en cours de développement.
 
 ## Installation
 
+### Sous Windows : `installer.cmd`
+
+Un double-clic sur `installer.cmd` (à la racine du dossier de l'outil) prépare
+tout, sans droit d'administrateur ni Node.js déjà installé :
+
+1. **Node.js** : celui du poste s'il est en version 20 ou plus ; sinon le zip
+   officiel de Node.js (win-x64) est téléchargé depuis nodejs.org, son
+   empreinte SHA-256 est vérifiée contre celle épinglée dans
+   `scripts/installer.ps1` (le fichier est refusé et supprimé si elle
+   diffère), puis il est rangé dans `.outils\node`, dans le dossier de l'outil
+   (ignoré par git). `lancer-interface.cmd` utilise ce Node.js portable en
+   priorité.
+2. **`npm ci`** : les dépendances exactes de `package-lock.json`.
+3. **Chromium de Playwright** pour l'axe D (150 à 300 Mio).
+
+Relancer `installer.cmd` est sans danger : ce qui est déjà en place n'est pas
+retéléchargé. Pour retirer le Node.js portable, supprimer le dossier `.outils`.
+`--node-portable` (`installer.cmd --node-portable`) prend le Node.js portable
+même si le poste en a un.
+
+`git` n'est pas installé par ce script : il sert à auditer un lien GitHub (le
+seul mode de l'interface), et le script signale son absence. Sans `git` pour
+récupérer l'outil lui-même : sur la page GitHub du dépôt, « Code » puis
+« Download ZIP », à extraire dans un dossier au chemin court (par exemple
+`D:\gwaudit`).
+
+Ensuite, `lancer-interface.cmd` (double-clic) ouvre l'interface. En ligne de
+commande avec le Node.js portable :
+`.\.outils\node\node.exe bin\gwaudit.js C:\chemin\vers\mon-widget`.
+
+### À la main
+
 Prérequis : [Node.js](https://nodejs.org/) 20 ou plus récent, et `git`
 disponible dans le `PATH` (utilisé pour auditer une URL de dépôt et pour
 lier chaque rapport au commit audité).

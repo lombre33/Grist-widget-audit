@@ -4,3 +4,4 @@ rapport-*/
 rapports/
 *.log
 docker/persist/
+.outils/

@@ -1,0 +1,97 @@
+# Éprouve, sur un vrai Windows, l'installation d'un poste SANS Node.js (installer.cmd, scripts/installer.ps1, lancer-interface.cmd) :
+#   - Node.js est retiré du PATH du runner : le poste ressemble à celui où rien ne peut s'installer ;
+#   - installer.cmd télécharge le zip officiel de Node.js, en vérifie l'empreinte SHA-256, l'extrait dans .outils\node,
+#     lance npm ci puis installe Chromium ; une seconde exécution ne retélécharge rien ;
+#   - lancer-interface.cmd démarre l'interface avec ce Node.js portable ;
+#   - un vrai audit (axe D compris) tourne avec lui.
+#
+#   - « Run workflow » (workflow_dispatch) : joue le tout sur la branche choisie ;
+#   - push sur une branche dev/… : idem, pour voir le résultat avant la fusion.
+#
+# Aucun droit d'écriture.
+name: Installation sans Node.js
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'dev/**'
+
+concurrency:
+  group: installation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  installation:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      # v6.1.0 ; épinglée par SHA, comme toute action tierce ici.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      # installer.cmd lit le script comme un bloc (ScriptBlock::Create) : son `exit` doit devenir le code de sortie de PowerShell.
+      - name: Le code de sortie traverse le bloc de script
+        run: |
+          powershell -NoProfile -Command "& ([ScriptBlock]::Create('exit 7'))"
+          if ($LASTEXITCODE -ne 7) { throw "code de sortie attendu 7, reçu $LASTEXITCODE" }
+          # Le dernier code de sortie d'un programme décide du résultat de l'étape : ce 7 était attendu.
+          $global:LASTEXITCODE = 0
+
+      - name: Poste sans Node.js (Node.js retiré du PATH)
+        run: |
+          $sans = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $_ 'node.exe')) }) -join ';'
+          "PATH=$sans" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_ENV
+          $env:PATH = $sans
+          if (Get-Command node -ErrorAction SilentlyContinue) { throw 'node est encore dans le PATH' }
+          Write-Host 'node absent du PATH.'
+
+      - name: installer.cmd (Node.js portable, npm ci, Chromium)
+        run: |
+          cmd /c ".\installer.cmd < NUL"
+          if ($LASTEXITCODE -ne 0) { throw "installer.cmd : code $LASTEXITCODE" }
+          $attendu = (Select-String -Path scripts\installer.ps1 -Pattern "^\`$NodeVersion = '([^']+)'").Matches[0].Groups[1].Value
+          $lu = (& .\.outils\node\node.exe --version)
+          Write-Host "Node.js portable : $lu (attendu $attendu)"
+          if ($lu -ne $attendu) { throw 'version du Node.js portable inattendue' }
+          if (-not (Test-Path node_modules\acorn\package.json)) { throw 'npm ci n''a rien installé' }
+
+      - name: Seconde exécution (rien n'est retéléchargé)
+        run: |
+          $sortie = (cmd /c ".\installer.cmd < NUL 2>&1") | Out-String
+          Write-Host $sortie
+          if ($LASTEXITCODE -ne 0) { throw "installer.cmd (2e passage) : code $LASTEXITCODE" }
+          if ($sortie -notmatch 'Node.js portable deja present') { throw 'le Node.js portable aurait dû être reconnu' }
+          if ($sortie -match 'Telechargement de Node.js') { throw 'Node.js a été retéléchargé' }
+
+      - name: lancer-interface.cmd avec le Node.js portable
+        run: |
+          $lanceur = Start-Process -FilePath cmd.exe -ArgumentList '/c', 'lancer-interface.cmd' -WorkingDirectory $PWD -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP\lanceur.txt" -RedirectStandardError "$env:RUNNER_TEMP\lanceur-erreurs.txt"
+          try {
+            $code = $null
+            for ($i = 0; $i -lt 60 -and -not $code; $i++) {
+              Start-Sleep -Seconds 1
+              try { $code = (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:4317/' -TimeoutSec 5).StatusCode } catch { }
+            }
+            Get-Content "$env:RUNNER_TEMP\lanceur.txt", "$env:RUNNER_TEMP\lanceur-erreurs.txt" -ErrorAction SilentlyContinue | Write-Host
+            if ($code -ne 200) { throw "l'interface ne répond pas (code $code)" }
+            $serveur = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.ExecutablePath -like '*\.outils\node\node.exe' -and $_.CommandLine -like '*--interface*' }
+            if (-not $serveur) { throw "le serveur de l'interface ne tourne pas avec le Node.js portable" }
+            Write-Host "Interface servie par $($serveur.ExecutablePath) (HTTP $code)."
+          } finally {
+            taskkill /PID $lanceur.Id /T /F | Out-Null
+          }
+
+      - name: Un vrai audit avec le Node.js portable (axe D compris)
+        run: |
+          $sortie = "$env:RUNNER_TEMP\rapport-installation"
+          .\.outils\node\node.exe bin\gwaudit.js fixtures\widget-exemple --json --sortie $sortie
+          if ($LASTEXITCODE -ne 0) { throw "audit : code $LASTEXITCODE" }
+          $rapport = Get-Content -Raw "$sortie\rapport.json" | ConvertFrom-Json
+          Write-Host "verdict $($rapport.verdict), score $($rapport.scoreGlobal), axes non exécutés : $($rapport.axesNonExecutes -join ',')"
+          if ($rapport.axesNonExecutes.Count -ne 0) { throw 'un axe n''a pas été exécuté (Chromium ?)' }
+          if ($rapport.verdict -ne 'CONFORME') { throw 'verdict inattendu' }

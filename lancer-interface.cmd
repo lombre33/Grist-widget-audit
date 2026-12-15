@@ -7,6 +7,9 @@ if "%~1"=="--ouvrir" goto ouvrir
 
 cd /d "%~dp0"
 
+rem Node.js portable range par installer.cmd (poste sans Node.js) : utilise en premier, il n'a besoin d'aucun droit d'administrateur.
+if exist ".outils\node\node.exe" set "PATH=%~dp0.outils\node;%PATH%"
+
 where node >nul 2>&1
 if errorlevel 1 goto sansnode
 if not exist "node_modules\acorn\package.json" goto sansdependances
@@ -44,11 +47,11 @@ start "" "http://127.0.0.1:4317"
 exit /b 0
 
 :sansnode
-echo Node.js est introuvable : l'installer (version 20 ou plus) puis relancer.
+echo Node.js est introuvable : double-cliquer d'abord sur installer.cmd (il prepare un Node.js portable, sans droits d'administrateur), puis relancer.
 pause
 exit /b 1
 
 :sansdependances
-echo Les dependances ne sont pas installees : lancer d'abord  npm ci  dans ce dossier.
+echo Les dependances ne sont pas installees : double-cliquer d'abord sur installer.cmd, puis relancer.
 pause
 exit /b 1
