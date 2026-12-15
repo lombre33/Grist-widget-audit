@@ -340,6 +340,10 @@ En bref :
 | E — Dépendances | intégrité des ressources distantes, `npm audit`, licence | statique + `npm audit` |
 | F — Conformité | souveraineté des flux, RGAA (partiel), écoconception, conventions du guide | statique + résultats de l'axe D |
 
+## Faire auditer par une IA
+
+`docs/PROMPT-AUDIT-LLM.md` est un prompt à copier-coller dans un assistant IA qui lit des fichiers et lance une commande (Claude Code, par exemple). Il fait trois choses dans cet ordre : l'IA audite le widget **seule**, sur au moins tout ce que l'outil regarde et sur ce qu'un script ne juge pas (ce que le widget doit faire, la logique métier, les flux de données, les menaces propres à Grist) ; elle lance `gwaudit` avec la commande Windows exacte ; elle compare les deux audits et analyse les écarts, les faux constats et les angles morts de chaque côté. `docs/PROMPT-ATTAQUANT-LLM.md` fait chercher les failles plus à fond, en attaquant.
+
 ## Essais contre un Grist réel
 
 Ces essais forment l'**axe G, « Pen-tests contre un Grist réel »**, une carte de plus dans le rapport, avec son score, sa section et un **bloc dépliant par essai** (comme les constats des autres axes ; les essais qui n'ont rien trouvé y figurent aussi, pour qu'un « Bien » ou un « Pas testé » se lise). L'axe est **facultatif** : sans `--grist-reel` (ou sans la case de l'interface), il s'affiche « non lancé · hors de la note » et ne change ni la note ni le verdict. Lancé, il pèse **20** dans la note globale (contre 25 pour la sécurité statique et la sécurité en condition réelle, 20 pour la qualité) : la note globale est la moyenne des axes pondérée par leur poids, divisée par la somme des poids des axes joués. Le poids se règle d'une ligne (`poids` de l'axe G dans `src/moteur/modele.js`). Les règles gardent leurs numéros `D-REEL-NN`. Un essai « Pas testé » ne pèse ni pour ni contre : la carte dit combien d'essais ont été joués (« 21/23 essais joués »). Seul le cas où des bibliothèques du widget n'ont pas pu être téléchargées rend l'axe « mesure partielle » (constat `D-REEL-BIBLIOTHEQUES`) : la note ne dit alors rien des essais non joués, et le verdict le dit comme pour tout audit partiel. Demandé mais impossible à lancer (Grist Desktop introuvable, par exemple), l'axe est « non exécuté » : audit partiel, jamais un axe silencieux.
@@ -432,7 +436,7 @@ ressources/grist-plugin-api/ client Grist vendu (voir docs/METHODOLOGIE.md § ax
 tests/                      suite de tests (`npm test`)
 scripts/                    outils de mise au point (mutants, mesures) et preuve du bac à sable sous Windows
 docker/                     instance Grist réelle pour validation manuelle (facultatif)
-docs/                       méthodologie, guide de contribution Grist.Gouv (source), archive du projet d'hébergement
+docs/                       méthodologie, prompts d'audit par IA, guide de contribution Grist.Gouv (source), archive du projet d'hébergement
 ```
 
 ## Hébergement sur un serveur (abandonné)

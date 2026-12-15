@@ -7,8 +7,9 @@ joue l'attaquant sur le widget, avant lui, et ses pistes sont comparées au
 rapport de `gwaudit`. Chaque piste que l'outil n'avait pas vue est soit un trou
 de l'outil à fermer, soit un point à relire à la main.
 
-Il complète `docs/PROMPT-AUDIT-LLM.md` : celui-là refait l'audit selon la grille
-de l'outil, celui-ci cherche ce que la grille ne dit pas.
+Il complète `docs/PROMPT-AUDIT-LLM.md` : celui-là fait auditer le widget par l'IA,
+lance l'outil et compare les deux ; celui-ci cherche, à fond, ce que la grille ne
+dit pas.
 
 ## Emploi
 

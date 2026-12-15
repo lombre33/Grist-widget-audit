@@ -619,10 +619,14 @@ l'instance qui l'hébergera.
 Les deux se complètent. L'outil mesure ce qui se décide sur un fait lisible dans
 le code, et la même mesure donne le même résultat à chaque audit. Un LLM juge ce
 qui demande de comprendre le widget, et ne note rien. Le prompt
-`docs/PROMPT-AUDIT-LLM.md` s'emploie de deux façons : *en reproduction*, avec le
-seul code, pour comparer deux audits partis de la même grille ; *en complément*,
-avec le rapport de l'outil, que le modèle ne refait pas : il tranche les signaux
-que l'outil laisse ouverts et fait les jugements de la section 8 du prompt.
+`docs/PROMPT-AUDIT-LLM.md` confie à une IA l'audit complet d'un widget en trois temps :
+elle audite d'abord seule, sur au moins tout le périmètre de l'outil (les familles
+de règles y sont nommées, un essai le garde à jour) et au-delà (ce que le widget
+doit faire, la logique métier, les flux de données, les menaces propres à Grist et
+aux widgets) ; elle lance ensuite `gwaudit` (commande Windows exacte) ; elle
+compare enfin les deux, écart par écart. Elle écrit son audit avant de lire le
+rapport de l'outil, sans quoi elle le recopierait. Elle ne calcule aucun score :
+celui de l'outil reste le seul.
 
 Un second prompt, `docs/PROMPT-ATTAQUANT-LLM.md`, fait jouer l'attaquant à l'IA : elle
 liste les entrées d'un widget, cherche où elles atterrissent, décrit l'exploit de
@@ -641,13 +645,14 @@ Les critères d'un code de widget, et à qui revient chacun :
 | Aux fonctions claires | longueur, complexité, imbrication (A-FONC-01 à 03), noms non descriptifs (B-NOM-01) | si un humain suit la fonction, les noms qui ne disent rien, les valeurs qui portent une règle qu'on ne devine pas, l'état partagé dispersé |
 | Au périmètre délimité et abouti | README présent et complet (B-DOC-01 et 02), niveau d'accès et services externes documentés (B-DOC-03 et 04), marqueurs de travail inachevé (A-DEV-03) | un seul métier, la description conforme au code, les chemins qui s'arrêtent en route, le niveau d'accès le plus bas qui suffit |
 
-Trois dispositions gardent les deux lectures complémentaires, non redondantes.
-Le modèle ne refait pas ce que l'outil mesure : il cite l'identifiant du constat.
-Ses jugements sont des informations, hors barème : le score ne les compte jamais,
-si bien qu'une divergence entre une règle et le modèle se lit côte à côte sans
-être comptée deux fois. Et quand la lecture ne donne rien, il écrit « aucun
-constat sur ce point » et dit ce qu'il a cherché : un faux constat est le pire
-défaut d'un audit, et le modèle n'en invente pas pour remplir une case.
+Trois dispositions gardent les deux lectures complémentaires. Chaque écart est
+tranché en relisant le code, sans présumer que l'outil ni l'IA a raison, et classé :
+vrai défaut raté d'un côté (angle mort), faux constat de l'outil, fausse piste de
+l'IA, point à rejouer dans le bac à sable. Les jugements de l'IA qui sortent du
+périmètre de l'outil restent des informations hors barème : le score ne les compte
+jamais. Et quand la lecture ne donne rien, l'IA écrit « aucun constat sur ce
+point » et dit ce qu'elle a cherché : un faux constat est le pire défaut d'un
+audit, des deux côtés.
 
 ## Ce que l'outil n'a pas lu
 
