@@ -3,7 +3,7 @@
 #   - installer.cmd télécharge le zip officiel de Node.js, en vérifie l'empreinte SHA-256, l'extrait dans .outils\node,
 #     lance npm ci puis installe Chromium ; une seconde exécution ne retélécharge rien ;
 #   - lancer-interface.cmd démarre l'interface avec ce Node.js portable ;
-#   - un vrai audit (axe D compris) tourne avec lui.
+#   - un vrai audit (axe D compris) tourne avec lui, puis la suite de tests complète : le Node.js épinglé n'est pas celui du runner.
 #
 #   - « Run workflow » (workflow_dispatch) : joue le tout sur la branche choisie ;
 #   - push sur une branche dev/… : idem, pour voir le résultat avant la fusion.
@@ -27,7 +27,7 @@ permissions:
 jobs:
   installation:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       # v6.1.0 ; épinglée par SHA, comme toute action tierce ici.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -95,3 +95,10 @@ jobs:
           Write-Host "verdict $($rapport.verdict), score $($rapport.scoreGlobal), axes non exécutés : $($rapport.axesNonExecutes -join ',')"
           if ($rapport.axesNonExecutes.Count -ne 0) { throw 'un axe n''a pas été exécuté (Chromium ?)' }
           if ($rapport.verdict -ne 'CONFORME') { throw 'verdict inattendu' }
+
+      # Mêmes réglages que le lanceur : le Node.js portable en tête du PATH (des tests lancent `node` par son nom).
+      - name: Suite de tests avec le Node.js portable
+        run: |
+          $env:PATH = "$PWD\.outils\node;$env:PATH"
+          node --version
+          node --test "tests/*.test.mjs"
