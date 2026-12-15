@@ -9,6 +9,8 @@ cd /d "%~dp0"
 set "GWAUDIT_RACINE=%~dp0"
 if /i "%~1"=="--node-portable" set "GWAUDIT_NODE_PORTABLE=1"
 
+rem Si ce fichier est lance depuis PowerShell 7, le PSModulePath herite ferait charger a Windows PowerShell des modules d'une autre version : on le laisse se recalculer.
+set "PSModulePath="
 powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create([IO.File]::ReadAllText($env:GWAUDIT_RACINE + 'scripts\installer.ps1')))"
 set "code=%errorlevel%"
 

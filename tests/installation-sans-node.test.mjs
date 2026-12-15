@@ -24,7 +24,7 @@ test("installer : le Node.js portable est épinglé (version assez récente, emp
 });
 
 test("installer : l'empreinte est comparée avant l'extraction, et un fichier à l'empreinte différente est supprimé et refusé", () => {
-  const verification = ps1.indexOf('Get-FileHash');
+  const verification = ps1.indexOf('$empreinte = Empreinte-Sha256');
   const extraction = ps1.indexOf('ExtractToDirectory');
   assert.ok(verification > 0 && extraction > verification, "l'empreinte se lit avant toute extraction");
   const refus = ps1.slice(ps1.indexOf('if ($empreinte -ne $NodeSha256)'), extraction);

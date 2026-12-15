@@ -28,6 +28,13 @@ function Lancer($programme, [string[]]$arguments) {
   if ($LASTEXITCODE -ne 0) { throw "La commande a echoue (code $LASTEXITCODE) : $programme $($arguments -join ' ')" }
 }
 
+# SHA-256 par .NET : Get-FileHash n'existe que dans un module que Windows PowerShell ne retrouve pas toujours (voir installer.cmd).
+function Empreinte-Sha256($chemin) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $flux = [System.IO.File]::OpenRead($chemin)
+  try { return ([System.BitConverter]::ToString($sha.ComputeHash($flux)) -replace '-', '').ToLowerInvariant() } finally { $flux.Dispose(); $sha.Dispose() }
+}
+
 function Version-De($exe) {
   try { return ((& $exe --version) | Select-Object -First 1).ToString().Trim() } catch { return $null }
 }
@@ -81,7 +88,7 @@ try {
     # Derriere un proxy d'entreprise : le proxy du systeme, avec la session Windows de l'utilisateur.
     try { $proxy = [Net.WebRequest]::DefaultWebProxy; if ($proxy) { $proxy.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials } } catch { }
     Invoke-WebRequest -UseBasicParsing -Uri $NodeUrl -OutFile $zip
-    $empreinte = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    $empreinte = Empreinte-Sha256 $zip
     if ($empreinte -ne $NodeSha256) {
       Remove-Item -LiteralPath $zip -Force
       throw "Empreinte SHA-256 du fichier telecharge differente de celle attendue (recue $empreinte, attendue $NodeSha256) : fichier refuse et supprime."
