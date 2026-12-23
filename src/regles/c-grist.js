@@ -44,6 +44,8 @@ function chemin(n) {
     case 'ChainExpression': return chemin(n.expression);
     case 'CallExpression': { const c = chemin(n.callee); return c && [...c, '()']; }
     case 'MemberExpression': {
+      // `this.grist` (ou `this.#grist`) : lu comme `grist`, par le nom comme tout le suivi ; un objet de plus qu'on lit, jamais un usage de moins.
+      if (n.object.type === 'ThisExpression' && !n.computed && n.property.name === 'grist') return ['grist'];
       const nom = nomDeMembre(n);
       const c = nom && chemin(n.object);
       if (!c) return null;

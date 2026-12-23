@@ -31,6 +31,7 @@ import { analyserAccesGrist } from './c-grist.js';
 import { analyserHtmlDeFrameworks } from './c-xss-frameworks.js';
 import { preuveDeChargement } from '../moteur/bibliotheque.js';
 import { nomSousAlias, aliasDesGlobales, elementsCrees, nomLieDansLeWidget, declarationsDe, baliseCreee, texteDe } from '../moteur/alias-globales.js';
+import { methodesPriveesDuWidget, estMethodePriveeDuWidget } from '../moteur/methodes-privees.js';
 
 export { analyserAccesGrist };
 
@@ -120,10 +121,21 @@ function constatProxyCors({ unite, ligne, canal, h, cible }) {
 
 const GLOBALES_DE_TETE = /^(?:window|self|globalThis)\./;
 
+/** Vrai si l'expression n'écrit aucun morceau de texte (`table`, `this.nom`, `lignes[i].id`) : ni littéral, ni gabarit. Une adresse dont le code écrit une partie (`'https://x/' + id`) n'en est pas une. */
+function sansTexteEcrit(noeud) {
+  let ecrit = false;
+  acornWalk.simple(noeud, {
+    Literal(l) { if (typeof l.value === 'string' || l.regex) ecrit = true; },
+    TemplateElement(q) { if (q.value.cooked !== '') ecrit = true; },
+  });
+  return !ecrit;
+}
+
 /** Appels réseau sortants dans le code JavaScript exécuté. */
 export function analyserSortiesReseau(ctx) {
   const constats = [];
   const vus = new Set();
+  const estMethodePrivee = methodesPriveesDuWidget(ctx);
   /** Le nom pointé d'un appelé, l'alias d'une API remis sous son nom : `f(url)` après `const f = fetch` se lit `fetch`. */
   const sousAlias = nomSousAlias(ctx);
   const nomDeAppele = (callee) => sousAlias(callee) || '';
@@ -196,12 +208,19 @@ export function analyserSortiesReseau(ctx) {
 
   pourChaqueUniteJs(ctx, { surfaceSeulement: true }, ({ ast, ligneDe, walk, unite }) => {
     if (!ast) return;
-    const appel = (n, canal, arg) => signaler({ unite, ligne: ligneDe(n), canal, ...destination(arg) });
+    const appelDe = (n, canal, arg) => signaler({ unite, ligne: ligneDe(n), canal, ...destination(arg) });
 
     walk.simple(ast, {
       CallExpression(n) {
         // `fetch.call(window, url)` et `fetch.apply(null, [url])` : même appel, les arguments décalés.
         const indirect = /^(.*)\.(call|apply)$/.exec(nomDeAppele(n.callee));
+        // `this.#fetch(table)` où `#fetch` est une méthode privée du widget n'est pas l'API du navigateur : ce que sa destination a de calculé (un nom, sans rien d'écrit) ne dit rien,
+        // le `fetch(…)` que son corps contient est vu à sa place. Une destination dont le code écrit une partie, ou un littéral, reste lue comme avant.
+        const methodeDuWidget = estMethodePriveeDuWidget(indirect ? n.callee.object : n.callee, estMethodePrivee);
+        const appel = (nd, canal, arg) => {
+          if (methodeDuWidget && arg && destination(arg).dynamique && sansTexteEcrit(arg)) return;
+          appelDe(nd, canal, arg);
+        };
         const nom = indirect ? indirect[1] : nomDeAppele(n.callee);
         const args = !indirect ? n.arguments : indirect[2] === 'call' ? n.arguments.slice(1) : n.arguments[1]?.type === 'ArrayExpression' ? n.arguments[1].elements : [];
         if (/(^|\.)fetch$/.test(nom)) appel(n, 'fetch()', args[0]);
@@ -221,11 +240,11 @@ export function analyserSortiesReseau(ctx) {
       },
       NewExpression(n) {
         const nom = nomDeAppele(n.callee).split('.').pop();   // `new window.WebSocket(…)` et `new WS(…)` après `const WS = WebSocket`, comme `new WebSocket(…)`
-        if (/^(WebSocket|EventSource)$/.test(nom)) appel(n, nom, n.arguments[0]);
+        if (/^(WebSocket|EventSource)$/.test(nom)) appelDe(n, nom, n.arguments[0]);
       },
       // `import('https://a' + '.org/m.js')` : un littéral simple est lu plus bas par `importsDistants`, sa concaténation de littéraux non.
       ImportExpression(n) {
-        if (chaineLitterale(n.source) === null && !destination(n.source).dynamique) appel(n, 'import() distant', n.source);
+        if (chaineLitterale(n.source) === null && !destination(n.source).dynamique) appelDe(n, 'import() distant', n.source);
       },
     });
   });

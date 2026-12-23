@@ -147,3 +147,38 @@ test("C-GRIST-04 : une action de structure rangée dans une variable d'un autre 
   assert.deepEqual([venue.fichier, venue.ligne], ['port.js', 2], "l'action est dans actions.js (ligne 31) : on donne l'appel, ligne 2 de port.js");
   assert.deepEqual([ecrite.fichier, ecrite.ligne], ['port.js', 3], "écrite dans l'appel : sa propre ligne");
 });
+
+test("C-GRIST-02/03 : `this.grist.ready({ requiredAccess })` se lit comme `grist.ready`, par `this.grist` ou `this.#grist`, directement ou rangé dans une variable", () => {
+  for (const code of [
+    "class Kit { constructor(grist) { this.grist = grist; } start() { this.grist.ready({ requiredAccess: 'full' }); } }",
+    "class Kit { #grist = window.grist; start() { this.#grist.ready({ requiredAccess: 'full' }); } }",
+    "class Kit { start() { const api = this.grist; api.ready({ requiredAccess: 'full' }); } }",
+    "class Kit { start() { this.grist?.ready({ requiredAccess: 'full' }); } }",
+  ]) {
+    const { par, ctx } = audit(code);
+    assert.equal(ctx.usagesGrist.acces[0]?.niveau, 'full', code);
+    assert.equal(par('C-GRIST-02'), undefined, code);
+    assert.ok(par('C-GRIST-03'), code);
+  }
+  // Ce que le widget en fait se lit aussi : une écriture par `this.grist` est une écriture.
+  const ecrit = audit("class Kit { start() { this.grist.ready({ requiredAccess: 'full' }); this.grist.docApi.applyUserActions([['AddTable', 'T', []]]); } }");
+  assert.equal(verdict(ecrit.par('C-GRIST-03')), 'majeur/certain');
+  assert.ok(ecrit.par('C-GRIST-04'));
+});
+
+test("C-GRIST-02 : `this.grist.ready(options)` dont le niveau ne se lit pas est dit illisible, et sans niveau est dit non déclaré (lire de plus ne rend rien muet)", () => {
+  assert.equal(verdict(audit('class Kit { start() { this.grist.ready(reglages()); } }').par('C-GRIST-02')), 'majeur/probable');
+  assert.equal(verdict(audit("class Kit { start() { this.grist.ready({ columns: ['A'] }); } }").par('C-GRIST-02')), 'majeur/certain');
+});
+
+test("C-GRIST-02 : seul le nom `grist` est lu sur `this` ; un autre nom, un autre receveur ou une clé calculée restent « illisibles »", () => {
+  for (const code of [
+    "class Kit { constructor() { this.g = window.grist; } start() { this.g.ready({ requiredAccess: 'full' }); } }",
+    "class Kit { start() { autre.grist.ready({ requiredAccess: 'full' }); } }",
+    "class Kit { start() { this['gr' + 'ist'].ready({ requiredAccess: 'full' }); } }",
+  ]) {
+    const { par, ctx } = audit(code);
+    assert.equal(verdict(par('C-GRIST-02')), 'majeur/probable', code);
+    assert.equal(ctx.usagesGrist.acces.length, 0, code);
+  }
+});
